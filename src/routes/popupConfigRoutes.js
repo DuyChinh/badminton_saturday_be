@@ -5,5 +5,6 @@ const authMiddleware = require('../middleware/authMiddleware');
 
 router.get('/', popupConfigController.get);
 router.put('/', authMiddleware, popupConfigController.update);
+router.patch('/', authMiddleware, popupConfigController.update);
 
 module.exports = router;

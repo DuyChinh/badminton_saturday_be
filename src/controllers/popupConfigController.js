@@ -44,38 +44,53 @@ const popupConfigController = {
     }
   },
 
-  // PUT /api/popup-config  (admin)
+  // PUT / PATCH /api/popup-config  (admin)
   update: async (req, res) => {
     try {
       if (!req.user || req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Chỉ Admin mới có quyền cập nhật popup' });
       }
 
-      const { isActive, startAt, endAt, postId } = req.body;
+      const { isActive, startAt, endAt, postId } = req.body || {};
 
-      const start = parseDate(startAt);
-      const end = parseDate(endAt);
-      if (start === undefined || end === undefined) {
+      let doc = await PopupConfig.findOne().sort({ createdAt: -1 });
+      if (!doc) doc = new PopupConfig(DEFAULTS);
+
+      const hasStart = Object.prototype.hasOwnProperty.call(req.body || {}, 'startAt');
+      const hasEnd = Object.prototype.hasOwnProperty.call(req.body || {}, 'endAt');
+      const hasPostId = Object.prototype.hasOwnProperty.call(req.body || {}, 'postId');
+
+      const nextStart = hasStart ? parseDate(startAt) : doc.startAt;
+      const nextEnd = hasEnd ? parseDate(endAt) : doc.endAt;
+
+      if (nextStart === undefined || nextEnd === undefined) {
         return res.status(400).json({ message: 'Thời gian không hợp lệ' });
       }
-      if (start && end && end <= start) {
+      if ((hasStart || hasEnd) && nextStart && nextEnd && nextEnd <= nextStart) {
         return res.status(400).json({ message: 'Thời gian kết thúc phải sau thời gian bắt đầu' });
       }
 
-      const id = extractPostId(postId);
-      if (id === null) {
-        return res.status(400).json({ message: 'ID bài viết không hợp lệ (cần 24 ký tự hex hoặc link ?post=...)' });
+      if (hasPostId) {
+        const id = extractPostId(postId);
+        if (id === null) {
+          return res.status(400).json({ message: 'ID bài viết không hợp lệ (cần 24 ký tự hex hoặc link ?post=...)' });
+        }
+        doc.postId = id;
       }
 
-      let doc = await PopupConfig.findOne().sort({ createdAt: -1 });
-      if (!doc) doc = new PopupConfig();
-      doc.isActive = Boolean(isActive);
-      doc.startAt = start;
-      doc.endAt = end;
-      doc.postId = id;
+      if (isActive !== undefined) {
+        doc.isActive = Boolean(isActive);
+      }
+      if (hasStart) doc.startAt = nextStart;
+      if (hasEnd) doc.endAt = nextEnd;
+
       await doc.save();
 
-      res.status(200).json({ success: true, data: serialize(doc), message: 'Đã lưu cấu hình popup' });
+      res.status(200).json({
+        success: true,
+        data: serialize(doc),
+        message: doc.isActive ? 'Đã bật hiển thị popup mở đầu' : 'Đã tắt popup mở đầu'
+      });
     } catch (error) {
       console.error('Update popup config error:', error);
       res.status(500).json({ message: 'Lỗi server khi cập nhật cấu hình popup' });
