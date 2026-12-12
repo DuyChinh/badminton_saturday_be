@@ -53,6 +53,9 @@ function setStatus(p, status, matchId = null) {
   broadcastLobby();
 }
 
+// Free for a challenge: idle, or hosting a room (the room closes when a match starts).
+const isFree = (p) => p.status === 'idle' || p.status === 'room';
+
 function leaveQueue(p) {
   const before = queue.length;
   queue = queue.filter((id) => id !== p.userId);
@@ -538,6 +541,7 @@ function attachGameServer(httpServer) {
     });
 
     socket.on('queue:join', (_, ack) => {
+      if (pl.status === 'room') closeRoomOf(pl.userId, 'queue');
       if (pl.status !== 'idle') return typeof ack === 'function' && ack({ ok: false });
       pl.queuedAt = Date.now();
       if (!queue.includes(pl.userId)) queue.push(pl.userId);
@@ -557,8 +561,8 @@ function attachGameServer(httpServer) {
       const reply = (r) => typeof ack === 'function' && ack(r);
       const target = players.get(String(to));
       if (!target || !target.connected || target.userId === pl.userId) return reply({ ok: false, message: 'Người chơi không còn online' });
-      if (target.status !== 'idle') return reply({ ok: false, message: 'Người này đang bận' });
-      if (pl.status !== 'idle') return reply({ ok: false, message: 'Bạn đang bận' });
+      if (!isFree(target)) return reply({ ok: false, message: `Người này ${target.status === 'match' ? 'đang thi đấu' : target.status === 'queue' ? 'đang tìm trận' : 'đang đấu máy'}` });
+      if (!isFree(pl)) return reply({ ok: false, message: pl.status === 'queue' ? 'Bạn đang tìm trận, hãy huỷ tìm trận trước' : 'Bạn đang bận' });
       for (const inv of invites.values()) if (inv.from === pl.userId) return reply({ ok: false, message: 'Bạn đang chờ một lời mời khác' });
       const inv = { id: rid(), from: pl.userId, to: target.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: ranked !== false };
       inv.timer = setTimeout(() => {
