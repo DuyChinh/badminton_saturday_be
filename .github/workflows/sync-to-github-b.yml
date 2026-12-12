@@ -48,11 +48,13 @@ jobs:
             echo "::error::GH_PAT cannot access ${TARGET_REPO} (HTTP ${code}): $(jq -r '.message // "no message"' "$resp"). Check token owner, selected repositories, expiry."
             exit 1
           fi
-          if [ "$(jq -r '.permissions.push' "$resp")" != "true" ]; then
-            echo "::error::GH_PAT can read ${TARGET_REPO} but has no write access. Set Contents: Read and write."
-            exit 1
-          fi
 
       - name: Push main to GitHub B (fast-forward only)
         run: |
-          git push "https://x-access-token:${GH_PAT}@github.com/${TARGET_REPO}.git" "${GITHUB_SHA}:refs/heads/main"
+          if ! out=$(git push "https://x-access-token:${GH_PAT}@github.com/${TARGET_REPO}.git" "${GITHUB_SHA}:refs/heads/main" 2>&1); then
+            out=$(printf '%s' "$out" | sed "s/${GH_PAT}/***/g")
+            echo "$out"
+            echo "::error::git push to ${TARGET_REPO} failed: ${out//$'\n'/ | }"
+            exit 1
+          fi
+          echo "$out"
