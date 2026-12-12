@@ -1,0 +1,42 @@
+name: Sync BE to GitHub B
+
+# One-way sync: DuyChinh/badminton_saturday_be (A) -> duychinh03/badminton_saturday_be (B)
+# Fast-forward only: never force pushes, so anything on B that is not in A is never overwritten.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-to-github-b
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Never run on the deploy repo (B) itself.
+    if: github.repository == 'DuyChinh/badminton_saturday_be'
+    runs-on: ubuntu-latest
+    env:
+      TARGET_REPO: duychinh03/badminton_saturday_be
+      GH_PAT: ${{ secrets.GH_PAT }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check GH_PAT secret
+        run: |
+          if [ -z "$GH_PAT" ]; then
+            echo "::error::Secret GH_PAT is not set on this repository (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Push main to GitHub B (fast-forward only)
+        run: |
+          git push "https://x-access-token:${GH_PAT}@github.com/${TARGET_REPO}.git" "${GITHUB_SHA}:refs/heads/main"
