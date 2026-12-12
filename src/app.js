@@ -1,3 +1,4 @@
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./config/db');
@@ -5,6 +6,7 @@ const configureRoutes = require('./routes/index');
 const config = require('./config');
 const bcrypt = require('bcryptjs');
 const Admin = require('./models/Admin');
+const { attachGameServer } = require('./game/socketServer');
 
 const app = express();
 
@@ -55,10 +57,13 @@ connectDB().then(async () => {
     console.error('⚠️ Auto-provision scorer error:', err.message);
   }
 
-  app.listen(PORT, () => {
+  const server = http.createServer(app);
+  attachGameServer(server);
+  server.listen(PORT, () => {
     console.log(`🏸 Server is running on port ${PORT}`);
     console.log(`📡 API: http://localhost:${PORT}/api`);
     console.log(`💳 Webhook: POST http://localhost:${PORT}/api/payments/sepay-webhook`);
+    console.log(`🎮 Game socket: ws://localhost:${PORT}/socket.io (namespace /game)`);
   });
 });
 

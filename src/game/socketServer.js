@@ -1,0 +1,601 @@
+const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const config = require('../config');
+const Member = require('../models/Member');
+const GameProfile = require('../models/GameProfile');
+const GameMatch = require('../models/GameMatch');
+const phys = require('./physics');
+
+// Online badminton: lobby presence, challenges, ranked matchmaking and a server-side umpire.
+//
+// Coordinates are canonical: player 0 owns x < 0, player 1 owns x > 0. Each client mirrors
+// itself so it always sees itself on the left. Every stroke is checked against the server's
+// own replay of the previous flight, and the server alone decides where the shuttle landed.
+
+const EMOTES = ['🔥', '👏', '😂', '😱', '💪', '🙏', '😤', '🏸'];
+const MAX_SPEED = 56; // perfect jump smash is ~53.5 m/s
+const MAX_FAST_LOW = 33; // a fast downward shot needs a high contact point
+const MAX_REACH_SLACK = 3.0; // racket reach + lunge + movement during the position-update lag
+const DC_GRACE_MS = 20000;
+const SERVE_TIMEOUT_MS = 12000;
+const INVITE_TTL_MS = 20000;
+const REMATCH_WINDOW_MS = 30000;
+
+const players = new Map(); // userId -> player record
+const invites = new Map(); // inviteId -> { id, from, to, format, ranked, timer }
+const matches = new Map(); // matchId -> Match
+let queue = []; // userIds waiting for a ranked match
+let nsp = null;
+let lobbyTimer = null;
+
+const sideSign = (i) => (i === 0 ? -1 : 1);
+const rid = () => Math.random().toString(36).slice(2, 10);
+
+function publicPlayer(p) {
+  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status };
+}
+
+function broadcastLobby() {
+  if (lobbyTimer) return;
+  lobbyTimer = setTimeout(() => {
+    lobbyTimer = null;
+    const list = [...players.values()].filter((p) => p.connected).map(publicPlayer);
+    nsp.to('lobby').emit('lobby', { players: list, queue: queue.length, matches: matches.size });
+  }, 300);
+}
+
+function setStatus(p, status, matchId = null) {
+  p.status = status;
+  p.matchId = matchId;
+  broadcastLobby();
+}
+
+function leaveQueue(p) {
+  const before = queue.length;
+  queue = queue.filter((id) => id !== p.userId);
+  if (queue.length !== before && p.status === 'queue') setStatus(p, 'idle');
+}
+
+function cancelInvitesOf(userId) {
+  for (const inv of invites.values()) {
+    if (inv.from === userId || inv.to === userId) {
+      clearTimeout(inv.timer);
+      invites.delete(inv.id);
+      for (const uid of [inv.from, inv.to]) {
+        const p = players.get(uid);
+        if (p?.socket) p.socket.emit('invite:closed', { id: inv.id });
+      }
+    }
+  }
+}
+
+const loadProfile = (userId) => GameProfile.ensure(userId);
+
+function eloDelta(ra, rb, scoreA, k = 32) {
+  const expected = 1 / (1 + Math.pow(10, (rb - ra) / 400));
+  return Math.round(k * (scoreA - expected));
+}
+
+// ------------------------------------------------------------------ match
+
+class Match {
+  constructor(a, b, format, ranked) {
+    this.id = rid();
+    this.ranked = ranked;
+    this.formatId = phys.FORMATS[format] ? format : 'quick';
+    this.p = Math.random() < 0.5 ? [a, b] : [b, a];
+    this.score = phys.createScore(this.formatId, Math.random() < 0.5 ? 0 : 1);
+    this.phase = 'countdown';
+    this.seq = 0;
+    this.flight = null;
+    this.hits = 0;
+    this.longestRally = 0;
+    this.stats = [0, 1].map(() => ({ smashes: 0, maxSmash: 0, winners: 0, errors: 0 }));
+    this.timers = {};
+    this.dcTimers = [null, null];
+    this.rematch = new Set();
+    this.result = null;
+    matches.set(this.id, this);
+  }
+
+  idx(p) {
+    return this.p[0].userId === p.userId ? 0 : this.p[1].userId === p.userId ? 1 : -1;
+  }
+
+  emit(i, ev, data) {
+    const s = this.p[i].socket;
+    if (s) s.emit(ev, data);
+  }
+
+  emitBoth(ev, data) {
+    this.emit(0, ev, data);
+    this.emit(1, ev, data);
+  }
+
+  clear(name) {
+    if (this.timers[name]) clearTimeout(this.timers[name]);
+    this.timers[name] = null;
+  }
+
+  later(name, ms, fn) {
+    this.clear(name);
+    this.timers[name] = setTimeout(() => {
+      this.timers[name] = null;
+      fn();
+    }, ms);
+  }
+
+  stateFor(i) {
+    return {
+      id: this.id,
+      you: i,
+      ranked: this.ranked,
+      format: this.formatId,
+      players: this.p.map(publicPlayer),
+      points: this.score.points,
+      games: this.score.games,
+      history: this.score.history,
+      server: this.score.server,
+      phase: this.phase,
+    };
+  }
+
+  start() {
+    for (const pl of this.p) {
+      leaveQueue(pl);
+      cancelInvitesOf(pl.userId);
+      setStatus(pl, 'match', this.id);
+    }
+    this.emit(0, 'match:start', this.stateFor(0));
+    this.emit(1, 'match:start', this.stateFor(1));
+    this.later('serve', 3300, () => this.serve());
+  }
+
+  serve() {
+    if (this.phase === 'over') return;
+    this.phase = 'serve';
+    this.flight = null;
+    this.p.forEach((pl) => {
+      pl.lastPos = null;
+    });
+    this.hits = 0;
+    this.seq++;
+    this.emitBoth('match:serve', { server: this.score.server, seq: this.seq, points: this.score.points, games: this.score.games });
+    this.later('serveTimeout', SERVE_TIMEOUT_MS, () => {
+      this.awardPoint(1 - this.score.server, { reason: 'delay', hitter: this.score.server, landX: null, margin: null, line: null });
+    });
+  }
+
+  onHit(pl, h) {
+    const i = this.idx(pl);
+    if (i < 0 || !h || typeof h !== 'object') return;
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    let vx = num(h.vx);
+    let vy = num(h.vy);
+    if (vx == null || vy == null) return;
+    let x;
+    let y;
+    let isServe = false;
+
+    if (this.phase === 'serve') {
+      if (i !== this.score.server || !h.serve) return;
+      x = num(h.x);
+      y = num(h.y);
+      if (x == null || y == null) return;
+      const d = x * sideSign(i);
+      if (d < 1.0 || d > 7.4 || y < 0.4 || y > 1.6) return;
+      isServe = true;
+      this.clear('serveTimeout');
+    } else if (this.phase === 'rally' && this.flight) {
+      if (this.flight.hitter === i || h.seq !== this.seq) return;
+      const k = Math.floor(num(h.tick) ?? -1);
+      const sim = this.flight.sim;
+      if (k < 1 || k > sim.ticks || sim.nets[k]) return; // already down, or never playable
+      x = sim.xs[k];
+      y = sim.ys[k];
+      if (x * sideSign(i) <= 0 || y <= 0) return; // can't reach over the net
+    } else {
+      return;
+    }
+
+    // Plausibility checks: a modified client must not be able to hit from anywhere or smash from the floor.
+    const pos = pl.lastPos;
+    if (!isServe && pos && Math.abs(pos.x - x) > MAX_REACH_SLACK) return;
+    let speed = Math.hypot(vx, vy);
+    const cap = vy < 0 && y < 2.0 ? MAX_FAST_LOW : MAX_SPEED;
+    if (speed > cap) {
+      vx *= cap / speed;
+      vy *= cap / speed;
+      speed = cap;
+    }
+    this.clear('land');
+    this.seq++;
+    this.phase = 'rally';
+    this.hits++;
+    const sim = phys.simulateFlight(x, y, vx, vy);
+    const shot = typeof h.shot === 'string' ? h.shot.slice(0, 16) : 'clear';
+    this.flight = { hitter: i, sim, serve: isServe, shot };
+    if (shot === 'smash' || shot === 'jumpSmash') {
+      this.stats[i].smashes++;
+      const kmh = Math.min(360, Math.round(speed * 3.6 * 1.85));
+      this.stats[i].maxSmash = Math.max(this.stats[i].maxSmash, kmh);
+    }
+    this.emitBoth('match:hit', {
+      seq: this.seq,
+      hitter: i,
+      x,
+      y,
+      vx,
+      vy,
+      shot,
+      kind: h.kind === 'soft' ? 'soft' : 'power',
+      speed: Math.min(MAX_SPEED, speed),
+      perfect: !!h.perfect,
+      serve: isServe,
+      lag: Math.round((this.p[i].rtt || 100) / 2),
+    });
+    const grace = 220 + Math.max(this.p[0].rtt || 100, this.p[1].rtt || 100) / 2;
+    this.later('land', sim.ticks * phys.DT * 1000 + grace, () => this.resolve());
+  }
+
+  resolve() {
+    const f = this.flight;
+    if (!f || this.phase !== 'rally') return;
+    const j = phys.judgeLanding(f.sim.x, f.sim.net, f.hitter, f.serve);
+    this.awardPoint(j.winner, { reason: j.reason, hitter: f.hitter, landX: f.sim.x, margin: j.margin, line: j.line });
+  }
+
+  awardPoint(w, info) {
+    if (this.phase === 'over' || this.phase === 'point') return;
+    this.clear('land');
+    this.clear('serveTimeout');
+    this.phase = 'point';
+    if (info.hitter != null) {
+      if (info.reason === 'in') this.stats[info.hitter].winners++;
+      else this.stats[info.hitter].errors++;
+    }
+    this.longestRally = Math.max(this.longestRally, this.hits);
+    const res = phys.addPoint(this.score, w);
+    const shot = this.flight?.shot;
+    const closeCall = info.margin != null && Math.abs(info.margin) < 0.16 && info.reason !== 'net';
+    const bigShot = info.reason === 'in' && (shot === 'jumpSmash' || shot === 'smash' || shot === 'slice');
+    const replay = closeCall || bigShot || this.hits >= 12;
+    this.emitBoth('match:point', {
+      winner: w,
+      ...info,
+      rally: this.hits,
+      points: this.score.points,
+      games: this.score.games,
+      history: this.score.history,
+      gameWon: res.gameWon,
+      matchWon: res.matchWon,
+      interval: res.interval,
+    });
+    if (res.matchWon) {
+      this.later('finish', replay ? 3300 : 1800, () => this.finish('score', null));
+      return;
+    }
+    let pause = replay ? 3800 : 2300;
+    if (res.gameWon) pause += 2300;
+    if (res.interval) pause += 2500;
+    this.later('serve', pause, () => this.serve());
+  }
+
+  async finish(endedBy, loserIdx) {
+    if (this.phase === 'over') return;
+    this.phase = 'over';
+    Object.keys(this.timers).forEach((k) => this.clear(k));
+    this.dcTimers.forEach((t) => t && clearTimeout(t));
+    const winner = endedBy === 'forfeit' ? 1 - loserIdx : this.score.winner;
+    const [a, b] = this.p;
+    let deltas = [0, 0];
+    if (this.ranked) {
+      const d0 = eloDelta(a.rating, b.rating, winner === 0 ? 1 : 0);
+      deltas = [d0, -d0];
+    }
+    const result = {
+      winner,
+      endedBy,
+      ranked: this.ranked,
+      deltas,
+      ratings: [a.rating + deltas[0], b.rating + deltas[1]],
+      games: this.score.history,
+      points: this.score.points,
+      stats: this.stats,
+      longestRally: this.longestRally,
+    };
+    this.result = result;
+    this.emitBoth('match:over', result);
+
+    for (const pl of this.p) {
+      if (pl.matchId === this.id) setStatus(pl, pl.connected ? 'idle' : 'offline');
+      if (!pl.connected) players.delete(pl.userId);
+    }
+    this.later('cleanup', REMATCH_WINDOW_MS, () => matches.delete(this.id));
+
+    try {
+      await Promise.all(
+        this.p.map(async (pl, i) => {
+          const prof = await loadProfile(pl.userId);
+          const won = winner === i;
+          if (this.ranked) {
+            prof.rating += deltas[i];
+            prof.peakRating = Math.max(prof.peakRating, prof.rating);
+            pl.rating = prof.rating;
+          }
+          if (won) {
+            prof.wins++;
+            prof.streak = Math.max(0, prof.streak) + 1;
+            prof.bestStreak = Math.max(prof.bestStreak, prof.streak);
+          } else {
+            prof.losses++;
+            prof.streak = 0;
+          }
+          prof.maxSmash = Math.max(prof.maxSmash, this.stats[i].maxSmash);
+          prof.longestRally = Math.max(prof.longestRally, this.longestRally);
+          prof.lastPlayedAt = new Date();
+          await prof.save();
+        })
+      );
+      await GameMatch.create({
+        mode: 'pvp',
+        format: this.formatId,
+        players: this.p.map((pl, i) => ({
+          member: pl.userId,
+          name: pl.name,
+          avatarUrl: pl.avatarUrl,
+          ratingBefore: pl.rating - deltas[i],
+          ratingDelta: deltas[i],
+          smashes: this.stats[i].smashes,
+          maxSmash: this.stats[i].maxSmash,
+          winners: this.stats[i].winners,
+          faults: this.stats[i].errors,
+        })),
+        games: this.score.history.length ? this.score.history : [this.score.points],
+        winner,
+        endedBy,
+        longestRally: this.longestRally,
+      });
+      broadcastLobby();
+    } catch (err) {
+      console.error('⚠️ Saving game match failed:', err.message);
+    }
+  }
+
+  onDisconnect(pl) {
+    const i = this.idx(pl);
+    if (i < 0 || this.phase === 'over') return;
+    this.emit(1 - i, 'match:opponent-offline', { seconds: DC_GRACE_MS / 1000 });
+    this.dcTimers[i] = setTimeout(() => this.finish('forfeit', i), DC_GRACE_MS);
+  }
+
+  onReconnect(pl) {
+    const i = this.idx(pl);
+    if (i < 0) return;
+    if (this.dcTimers[i]) clearTimeout(this.dcTimers[i]);
+    this.dcTimers[i] = null;
+    if (this.phase === 'over') return;
+    this.emit(i, 'match:start', { ...this.stateFor(i), resumed: true });
+    this.emit(1 - i, 'match:opponent-online', {});
+    // Restart the rally cleanly for both.
+    if (this.phase === 'rally' || this.phase === 'serve') {
+      this.clear('land');
+      this.clear('serveTimeout');
+      this.phase = 'point';
+      this.later('serve', 2500, () => this.serve());
+    }
+  }
+
+  requestRematch(pl) {
+    const i = this.idx(pl);
+    if (i < 0 || this.phase !== 'over') return;
+    this.rematch.add(i);
+    this.emit(1 - i, 'match:rematch-requested', {});
+    if (this.rematch.size === 2) {
+      const [a, b] = this.p;
+      if (!a.connected || !b.connected || a.status !== 'idle' || b.status !== 'idle') return;
+      matches.delete(this.id);
+      new Match(a, b, this.formatId, this.ranked).start();
+    }
+  }
+}
+
+// ------------------------------------------------------------------ matchmaking
+
+function matchmake() {
+  if (queue.length < 2) return;
+  const now = Date.now();
+  const waiting = queue.map((id) => players.get(id)).filter((p) => p && p.connected && p.status === 'queue');
+  waiting.sort((x, y) => x.queuedAt - y.queuedAt);
+  const used = new Set();
+  for (let i = 0; i < waiting.length; i++) {
+    const a = waiting[i];
+    if (used.has(a.userId)) continue;
+    let best = null;
+    for (let j = i + 1; j < waiting.length; j++) {
+      const b = waiting[j];
+      if (used.has(b.userId)) continue;
+      const waited = (now - Math.min(a.queuedAt, b.queuedAt)) / 1000;
+      const window = 150 + waited * 40;
+      const gap = Math.abs(a.rating - b.rating);
+      if (gap <= window && (!best || gap < Math.abs(a.rating - best.rating))) best = b;
+    }
+    if (best) {
+      used.add(a.userId);
+      used.add(best.userId);
+      new Match(a, best, 'quick', true).start();
+    }
+  }
+  queue = queue.filter((id) => !used.has(id));
+}
+
+// ------------------------------------------------------------------ wiring
+
+function attachGameServer(httpServer) {
+  const io = new Server(httpServer, { cors: { origin: '*' } });
+  nsp = io.of('/game');
+
+  nsp.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token;
+      if (!token) return next(new Error('AUTH_REQUIRED'));
+      const decoded = jwt.verify(token, config.JWT_SECRET);
+      if (decoded.role !== 'user') return next(new Error('MEMBERS_ONLY'));
+      const member = await Member.findById(decoded.id).select('name avatarUrl');
+      if (!member) return next(new Error('AUTH_REQUIRED'));
+      socket.data.user = { id: String(member._id), name: member.name, avatarUrl: member.avatarUrl || '' };
+      next();
+    } catch {
+      next(new Error('AUTH_REQUIRED'));
+    }
+  });
+
+  nsp.on('connection', async (socket) => {
+    const u = socket.data.user;
+    let prof;
+    try {
+      prof = await loadProfile(u.id);
+    } catch (err) {
+      socket.emit('fatal', { message: 'Không tải được hồ sơ game' });
+      socket.disconnect(true);
+      return;
+    }
+
+    let pl = players.get(u.id);
+    if (pl?.socket && pl.socket.id !== socket.id) {
+      pl.socket.emit('session:replaced');
+      const old = pl.socket;
+      pl.socket = null;
+      old.disconnect(true);
+    }
+    if (!pl) pl = { userId: u.id, status: 'idle', matchId: null, rtt: 120 };
+    Object.assign(pl, { name: u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
+    players.set(u.id, pl);
+    socket.join('lobby');
+
+    const active = pl.matchId && matches.get(pl.matchId);
+    if (active && active.phase !== 'over') {
+      pl.status = 'match';
+      active.onReconnect(pl);
+    } else if (pl.status !== 'idle') {
+      setStatus(pl, 'idle');
+    }
+    socket.emit('hello', { me: publicPlayer(pl) });
+    broadcastLobby();
+
+    socket.on('net:ping', (rtt, ack) => {
+      if (typeof rtt === 'number' && Number.isFinite(rtt)) pl.rtt = Math.max(10, Math.min(800, rtt));
+      if (typeof ack === 'function') ack(Date.now());
+    });
+
+    socket.on('queue:join', (_, ack) => {
+      if (pl.status !== 'idle') return typeof ack === 'function' && ack({ ok: false });
+      pl.queuedAt = Date.now();
+      if (!queue.includes(pl.userId)) queue.push(pl.userId);
+      setStatus(pl, 'queue');
+      if (typeof ack === 'function') ack({ ok: true });
+    });
+
+    socket.on('queue:leave', () => leaveQueue(pl));
+
+    // Bot matches run in the browser; tell the lobby so nobody challenges a busy player.
+    socket.on('presence', ({ busy } = {}) => {
+      if (busy && pl.status === 'idle') setStatus(pl, 'bot');
+      else if (!busy && pl.status === 'bot') setStatus(pl, 'idle');
+    });
+
+    socket.on('invite:send', ({ to, format, ranked } = {}, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      const target = players.get(String(to));
+      if (!target || !target.connected || target.userId === pl.userId) return reply({ ok: false, message: 'Người chơi không còn online' });
+      if (target.status !== 'idle') return reply({ ok: false, message: 'Người này đang bận' });
+      if (pl.status !== 'idle') return reply({ ok: false, message: 'Bạn đang bận' });
+      for (const inv of invites.values()) if (inv.from === pl.userId) return reply({ ok: false, message: 'Bạn đang chờ một lời mời khác' });
+      const inv = { id: rid(), from: pl.userId, to: target.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: ranked !== false };
+      inv.timer = setTimeout(() => {
+        invites.delete(inv.id);
+        pl.socket?.emit('invite:closed', { id: inv.id, reason: 'expired' });
+        target.socket?.emit('invite:closed', { id: inv.id, reason: 'expired' });
+      }, INVITE_TTL_MS);
+      invites.set(inv.id, inv);
+      target.socket.emit('invite:received', { id: inv.id, from: publicPlayer(pl), format: inv.format, ranked: inv.ranked, ttl: INVITE_TTL_MS });
+      reply({ ok: true, id: inv.id, ttl: INVITE_TTL_MS });
+    });
+
+    socket.on('invite:respond', ({ id, accept } = {}) => {
+      const inv = invites.get(id);
+      if (!inv || inv.to !== pl.userId) return;
+      clearTimeout(inv.timer);
+      invites.delete(inv.id);
+      const from = players.get(inv.from);
+      if (!accept) {
+        from?.socket?.emit('invite:closed', { id: inv.id, reason: 'declined', by: pl.name });
+        return;
+      }
+      if (!from || !from.connected || from.status === 'match' || pl.status === 'match') {
+        socket.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
+        return;
+      }
+      new Match(from, pl, inv.format, inv.ranked).start();
+    });
+
+    socket.on('invite:cancel', ({ id } = {}) => {
+      const inv = invites.get(id);
+      if (!inv || inv.from !== pl.userId) return;
+      clearTimeout(inv.timer);
+      invites.delete(inv.id);
+      players.get(inv.to)?.socket?.emit('invite:closed', { id: inv.id, reason: 'cancelled' });
+    });
+
+    socket.on('match:pos', (d) => {
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (!m || !d || typeof d !== 'object') return;
+      const i = m.idx(pl);
+      const opp = m.p[1 - i];
+      const x = Number.isFinite(+d.x) ? Math.max(-7.5, Math.min(7.5, +d.x)) : 0;
+      pl.lastPos = { x };
+      if (opp?.socket) opp.socket.volatile.emit('match:pos', { x, y: +d.y || 0, st: +d.st || 0, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power' });
+    });
+
+    socket.on('match:hit', (h) => {
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (m) m.onHit(pl, h);
+    });
+
+    socket.on('match:emote', (e) => {
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (!m || !EMOTES.includes(e)) return;
+      const now = Date.now();
+      if (pl.lastEmote && now - pl.lastEmote < 1500) return;
+      pl.lastEmote = now;
+      m.emitBoth('match:emote', { from: m.idx(pl), e });
+    });
+
+    socket.on('match:leave', () => {
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (m && m.phase !== 'over') m.finish('forfeit', m.idx(pl));
+    });
+
+    socket.on('match:rematch', ({ id } = {}) => {
+      const m = matches.get(id);
+      if (m) m.requestRematch(pl);
+    });
+
+    socket.on('disconnect', () => {
+      if (pl.socket !== socket) return;
+      pl.socket = null;
+      pl.connected = false;
+      leaveQueue(pl);
+      cancelInvitesOf(pl.userId);
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (m && m.phase !== 'over') m.onDisconnect(pl);
+      else players.delete(pl.userId);
+      broadcastLobby();
+    });
+  });
+
+  setInterval(matchmake, 1000);
+  return io;
+}
+
+module.exports = { attachGameServer };

@@ -13,6 +13,7 @@ const configureRoutes = (app) => {
   api.use('/fee-config', require('./feeConfigRoutes'));
   api.use('/popup-config', require('./popupConfigRoutes'));
   api.use('/tournament', require('./tournamentRoutes'));
+  api.use('/game', require('./gameRoutes'));
 
   // 404 handler for API routes
   api.use((req, res) => {
