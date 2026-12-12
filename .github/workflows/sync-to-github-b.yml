@@ -37,6 +37,22 @@ jobs:
             exit 1
           fi
 
+      - name: Verify GH_PAT can write to GitHub B
+        run: |
+          resp="${RUNNER_TEMP}/repo.json"
+          code=$(curl -s -o "$resp" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${TARGET_REPO}")
+          if [ "$code" != "200" ]; then
+            echo "::error::GH_PAT cannot access ${TARGET_REPO} (HTTP ${code}): $(jq -r '.message // "no message"' "$resp"). Check token owner, selected repositories, expiry."
+            exit 1
+          fi
+          if [ "$(jq -r '.permissions.push' "$resp")" != "true" ]; then
+            echo "::error::GH_PAT can read ${TARGET_REPO} but has no write access. Set Contents: Read and write."
+            exit 1
+          fi
+
       - name: Push main to GitHub B (fast-forward only)
         run: |
           git push "https://x-access-token:${GH_PAT}@github.com/${TARGET_REPO}.git" "${GITHUB_SHA}:refs/heads/main"
