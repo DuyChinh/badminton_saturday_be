@@ -57,6 +57,12 @@ connectDB().then(async () => {
     console.error('⚠️ Auto-provision scorer error:', err.message);
   }
 
+  try {
+    await require('./controllers/popupConfigController').migrateToGameLaunch();
+  } catch (err) {
+    console.error('⚠️ Popup config migration error:', err.message);
+  }
+
   const server = http.createServer(app);
   attachGameServer(server);
   server.listen(PORT, () => {

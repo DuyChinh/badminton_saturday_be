@@ -76,6 +76,9 @@ const gameController = {
         errors: toInt(s.errors, 0, 999),
       };
       const longestRally = toInt(req.body.longestRally, 0, 999);
+      // The bot's display name for match history (a joke name, or a club member's name + " bot").
+      const rawName = typeof req.body.botName === 'string' ? req.body.botName.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : '';
+      const botName = rawName || `Bot cấp ${level}`;
 
       const prof = await ensureProfile(req.user.id);
       if (level > prof.botLevel) return res.status(400).json({ message: 'Cấp độ này chưa được mở khoá' });
@@ -101,7 +104,7 @@ const gameController = {
         format: ['quick', 'standard', 'bo3'].includes(req.body.format) ? req.body.format : 'quick',
         players: [
           { member: req.user.id, smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
-          { bot: level, name: `Bot cấp ${level}` },
+          { bot: level, name: botName },
         ],
         games,
         winner: won ? 0 : 1,

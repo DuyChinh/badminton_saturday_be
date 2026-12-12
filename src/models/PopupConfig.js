@@ -1,7 +1,13 @@
 const mongoose = require('mongoose');
 
-// Single-document config for the "Season result" congratulation popup
+// Single-document config for the site-wide opening popup
 const popupConfigSchema = new mongoose.Schema({
+  // Which popup the opening slot shows: the game launch announcement or the season wrap-up
+  kind: {
+    type: String,
+    enum: ['game-launch', 'season-result'],
+    default: 'game-launch'
+  },
   isActive: {
     type: Boolean,
     default: true

@@ -22,7 +22,7 @@ const seedAdmin = async () => {
     if (existingAdmin) {
       console.log('⚠️ Admin account "chinhdd" already exists. Updating password...');
       existingAdmin.password = await bcrypt.hash('210203', 12);
-      existingAdmin.name = 'Đoàn Duy Chính';
+      existingAdmin.name = 'Đoàn Duy Chinh';
       existingAdmin.role = 'admin';
       await existingAdmin.save();
       console.log('✅ Admin password updated');
@@ -31,7 +31,7 @@ const seedAdmin = async () => {
       await Admin.create({
         username: 'chinhdd',
         password: hashedPassword,
-        name: 'Đoàn Duy Chính',
+        name: 'Đoàn Duy Chinh',
         role: 'admin'
       });
       console.log('✅ Admin account created:');

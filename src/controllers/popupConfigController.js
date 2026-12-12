@@ -1,6 +1,7 @@
 const PopupConfig = require('../models/PopupConfig');
 
-const DEFAULTS = { isActive: true, startAt: null, endAt: null, postId: '' };
+const KINDS = ['game-launch', 'season-result'];
+const DEFAULTS = { kind: 'game-launch', isActive: true, startAt: null, endAt: null, postId: '' };
 
 // Decide on the server so a wrong device clock cannot show or hide the popup
 const computeStatus = (cfg, now = new Date()) => {
@@ -12,7 +13,7 @@ const computeStatus = (cfg, now = new Date()) => {
 
 const serialize = (doc) => {
   const cfg = doc
-    ? { isActive: doc.isActive, startAt: doc.startAt, endAt: doc.endAt, postId: doc.postId || '' }
+    ? { kind: doc.kind || 'game-launch', isActive: doc.isActive, startAt: doc.startAt, endAt: doc.endAt, postId: doc.postId || '' }
     : DEFAULTS;
   const status = computeStatus(cfg);
   return { ...cfg, status, visible: status === 'live' };
@@ -51,7 +52,7 @@ const popupConfigController = {
         return res.status(403).json({ message: 'Chỉ Admin mới có quyền cập nhật popup' });
       }
 
-      const { isActive, startAt, endAt, postId } = req.body || {};
+      const { kind, isActive, startAt, endAt, postId } = req.body || {};
 
       let doc = await PopupConfig.findOne().sort({ createdAt: -1 });
       if (!doc) doc = new PopupConfig(DEFAULTS);
@@ -78,6 +79,10 @@ const popupConfigController = {
         doc.postId = id;
       }
 
+      if (kind !== undefined) {
+        if (!KINDS.includes(kind)) return res.status(400).json({ message: 'Loại popup không hợp lệ' });
+        doc.kind = kind;
+      }
       if (isActive !== undefined) {
         doc.isActive = Boolean(isActive);
       }
@@ -96,6 +101,16 @@ const popupConfigController = {
       res.status(500).json({ message: 'Lỗi server khi cập nhật cấu hình popup' });
     }
   }
+};
+
+// One-time switch for configs saved before popups had a kind: the opening slot now announces the
+// game launch, switched on with no time window (the old season window has usually expired).
+popupConfigController.migrateToGameLaunch = async () => {
+  const r = await PopupConfig.updateMany(
+    { kind: { $exists: false } },
+    { $set: { kind: 'game-launch', isActive: true, startAt: null, endAt: null } }
+  );
+  if (r.modifiedCount) console.log(`✅ Opening popup switched to the game launch announcement (${r.modifiedCount})`);
 };
 
 module.exports = popupConfigController;

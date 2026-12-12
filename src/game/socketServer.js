@@ -160,9 +160,10 @@ class Match {
     });
     this.hits = 0;
     this.seq++;
+    this.courts = phys.serviceCourts(this.score.server, this.score.points[this.score.server]);
     this.emitBoth('match:serve', { server: this.score.server, seq: this.seq, points: this.score.points, games: this.score.games });
     this.later('serveTimeout', SERVE_TIMEOUT_MS, () => {
-      this.awardPoint(1 - this.score.server, { reason: 'delay', hitter: this.score.server, landX: null, margin: null, line: null });
+      this.awardPoint(1 - this.score.server, { reason: 'delay', hitter: this.score.server, landX: null, landZ: null, margin: null, line: null });
     });
   }
 
@@ -172,18 +173,23 @@ class Match {
     const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     let vx = num(h.vx);
     let vy = num(h.vy);
+    let vz = num(h.vz) ?? 0;
     if (vx == null || vy == null) return;
     let x;
     let y;
+    let z;
     let isServe = false;
 
     if (this.phase === 'serve') {
       if (i !== this.score.server || !h.serve) return;
       x = num(h.x);
       y = num(h.y);
+      z = num(h.z) ?? 0;
       if (x == null || y == null) return;
       const d = x * sideSign(i);
       if (d < 1.0 || d > 7.4 || y < 0.4 || y > 1.6) return;
+      // served from the correct (right or left) service court
+      if (z * this.courts.standSign < -0.25 || Math.abs(z) > 3.2) return;
       isServe = true;
       this.clear('serveTimeout');
     } else if (this.phase === 'rally' && this.flight) {
@@ -193,6 +199,7 @@ class Match {
       if (k < 1 || k > sim.ticks || sim.nets[k]) return; // already down, or never playable
       x = sim.xs[k];
       y = sim.ys[k];
+      z = sim.zs[k];
       if (x * sideSign(i) <= 0 || y <= 0) return; // can't reach over the net
     } else {
       return;
@@ -200,21 +207,22 @@ class Match {
 
     // Plausibility checks: a modified client must not be able to hit from anywhere or smash from the floor.
     const pos = pl.lastPos;
-    if (!isServe && pos && Math.abs(pos.x - x) > MAX_REACH_SLACK) return;
-    let speed = Math.hypot(vx, vy);
+    if (!isServe && pos && Math.hypot(pos.x - x, pos.z - z) > MAX_REACH_SLACK) return;
+    let speed = Math.hypot(vx, vy, vz);
     const cap = vy < 0 && y < 2.0 ? MAX_FAST_LOW : MAX_SPEED;
     if (speed > cap) {
       vx *= cap / speed;
       vy *= cap / speed;
+      vz *= cap / speed;
       speed = cap;
     }
     this.clear('land');
     this.seq++;
     this.phase = 'rally';
     this.hits++;
-    const sim = phys.simulateFlight(x, y, vx, vy);
+    const sim = phys.simulateFlight(x, y, z, vx, vy, vz);
     const shot = typeof h.shot === 'string' ? h.shot.slice(0, 16) : 'clear';
-    this.flight = { hitter: i, sim, serve: isServe, shot };
+    this.flight = { hitter: i, sim, serve: isServe, serveTarget: isServe ? this.courts.targetSign : null, shot };
     if (shot === 'smash' || shot === 'jumpSmash') {
       this.stats[i].smashes++;
       const kmh = Math.min(360, Math.round(speed * 3.6 * 1.85));
@@ -225,9 +233,12 @@ class Match {
       hitter: i,
       x,
       y,
+      z,
       vx,
       vy,
+      vz,
       shot,
+      style: h.style === 'under' ? 'under' : 'over',
       kind: h.kind === 'soft' ? 'soft' : 'power',
       speed: Math.min(MAX_SPEED, speed),
       perfect: !!h.perfect,
@@ -241,8 +252,8 @@ class Match {
   resolve() {
     const f = this.flight;
     if (!f || this.phase !== 'rally') return;
-    const j = phys.judgeLanding(f.sim.x, f.sim.net, f.hitter, f.serve);
-    this.awardPoint(j.winner, { reason: j.reason, hitter: f.hitter, landX: f.sim.x, margin: j.margin, line: j.line });
+    const j = phys.judgeLanding(f.sim.x, f.sim.z, f.sim.net, f.hitter, f.serveTarget);
+    this.awardPoint(j.winner, { reason: j.reason, hitter: f.hitter, landX: f.sim.x, landZ: f.sim.z, margin: j.margin, line: j.line });
   }
 
   awardPoint(w, info) {
@@ -553,8 +564,11 @@ function attachGameServer(httpServer) {
       const i = m.idx(pl);
       const opp = m.p[1 - i];
       const x = Number.isFinite(+d.x) ? Math.max(-7.5, Math.min(7.5, +d.x)) : 0;
-      pl.lastPos = { x };
-      if (opp?.socket) opp.socket.volatile.emit('match:pos', { x, y: +d.y || 0, st: +d.st || 0, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power' });
+      const z = Number.isFinite(+d.z) ? Math.max(-3.6, Math.min(3.6, +d.z)) : 0;
+      pl.lastPos = { x, z };
+      if (opp?.socket) {
+        opp.socket.volatile.emit('match:pos', { x, z, y: +d.y || 0, st: +d.st || 0, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power', sv: d.sv === 'u' ? 'u' : 'o' });
+      }
     });
 
     socket.on('match:hit', (h) => {

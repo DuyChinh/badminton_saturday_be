@@ -14,7 +14,7 @@ const removeVietnameseDiacritics = (str) => {
 
 /**
  * Generate memberCode from name
- * "Đoàn Duy Chính" → "DOANDUYCHINHH"
+ * "Đoàn Duy Chinh" → "DOANDUYCHINH"
  */
 const generateMemberCode = (name) => {
   return removeVietnameseDiacritics(name);
