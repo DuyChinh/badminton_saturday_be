@@ -63,6 +63,23 @@ connectDB().then(async () => {
     console.error('⚠️ Popup config migration error:', err.message);
   }
 
+  try {
+    await require('./models/GameProfile').migrateBotLevels();
+  } catch (err) {
+    console.error('⚠️ Game bot level migration error:', err.message);
+  }
+
+  // The admin's name was seeded as "Chính"; it is "Chinh". Both Unicode forms are matched.
+  try {
+    const wrong = ['Đoàn Duy Chính'.normalize('NFC'), 'Đoàn Duy Chính'.normalize('NFD')];
+    const fixed = 'Đoàn Duy Chinh';
+    const a = await Admin.updateMany({ name: { $in: wrong } }, { $set: { name: fixed } });
+    const m = await require('./models/Member').updateMany({ name: { $in: wrong } }, { $set: { name: fixed } });
+    if (a.modifiedCount || m.modifiedCount) console.log(`✅ Renamed to ${fixed}: ${a.modifiedCount} admin, ${m.modifiedCount} member`);
+  } catch (err) {
+    console.error('⚠️ Name fix error:', err.message);
+  }
+
   const server = http.createServer(app);
   attachGameServer(server);
   server.listen(PORT, () => {

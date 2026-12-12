@@ -12,6 +12,28 @@ const toInt = (v, lo, hi) => {
 
 const ensureProfile = (player) => GameProfile.ensure(player.id, player.kind);
 
+const cleanName = (v) =>
+  String(v || '')
+    .replace(/[\u0000-\u001f<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// A chosen name (guest name or member nickname) must not pass as another club member or take
+// someone's nickname. selfId: the member choosing it, who may of course use their own name.
+async function nameTakenBy(name, selfId = null) {
+  const key = nameKey(name);
+  const members = await Member.find().select('name').lean();
+  if (members.some((m) => String(m._id) !== String(selfId) && nameKey(m.name) === key)) return 'member';
+  const nicks = await GameProfile.find({ nickname: { $exists: true, $ne: '' } }).select('member nickname').lean();
+  if (nicks.some((p) => String(p.member) !== String(selfId) && nameKey(p.nickname) === key)) return 'nickname';
+  return null;
+}
+
+// Rating for beating each bot level (keep in step with BOT_LEVELS[].points in the frontend's ai.js).
+const BOT_POINTS = [2, 4, 7, 11, 16];
+const BOT_DAILY_CAP = 60;
+const MIN_BOT_MATCH_MS = 40 * 1000;
+
 // Guest sign-ups per IP, to keep the collection from being flooded.
 const signups = new Map();
 const SIGNUP_LIMIT = 20;
@@ -33,7 +55,8 @@ const gameController = {
         .map((r) => ({
           memberId: r.member._id,
           guest: r.kind === 'GameGuest',
-          name: r.member.name,
+          name: r.nickname || r.member.name,
+          realName: r.nickname ? r.member.name : undefined,
           avatarUrl: r.member.avatarUrl,
           rating: r.rating,
           peakRating: r.peakRating,
@@ -48,7 +71,7 @@ const gameController = {
       res.json({
         success: true,
         data,
-        records: smashKing?.member ? { smash: { name: smashKing.member.name, avatarUrl: smashKing.member.avatarUrl, kmh: smashKing.maxSmash } } : {},
+        records: smashKing?.member ? { smash: { name: smashKing.nickname || smashKing.member.name, avatarUrl: smashKing.member.avatarUrl, kmh: smashKing.maxSmash } } : {},
       });
     } catch (error) {
       console.error('Leaderboard error:', error);
@@ -60,17 +83,14 @@ const gameController = {
   // Gives a visitor a game-only identity so their results are stored like a member's.
   guest: async (req, res) => {
     try {
-      const name = String(req.body?.name || '')
-        .replace(/[\u0000-\u001f<>]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const name = cleanName(req.body?.name);
       if (name.length < 2 || name.length > 20) return res.status(400).json({ message: 'Tên cần từ 2 đến 20 ký tự' });
       const key = nameKey(name);
       if (/\bbot$/.test(key)) return res.status(400).json({ message: 'Tên không được kết thúc bằng chữ "bot" (dành cho máy)' });
 
       // A guest must not pass as a club member.
-      const members = await Member.find().select('name').lean();
-      if (members.some((m) => nameKey(m.name) === key)) {
+      const taken = await nameTakenBy(name);
+      if (taken) {
         return res.status(409).json({ code: 'NAME_IS_MEMBER', message: 'Tên này trùng một thành viên CLB. Hãy đăng nhập nếu đó là bạn, hoặc chọn tên khác.' });
       }
 
@@ -104,6 +124,30 @@ const gameController = {
     }
   },
 
+  // POST /api/game/nickname  { nickname }  (members only; empty clears it)
+  nickname: async (req, res) => {
+    try {
+      if (req.player.kind !== 'Member') return res.status(403).json({ message: 'Khách đổi tên ở mục "Đổi tên"' });
+      const nick = cleanName(req.body?.nickname);
+      const prof = await ensureProfile(req.player);
+      if (!nick) {
+        prof.nickname = undefined;
+      } else {
+        if (nick.length < 2 || nick.length > 20) return res.status(400).json({ message: 'Biệt danh cần từ 2 đến 20 ký tự' });
+        if (/\bbot$/.test(nameKey(nick))) return res.status(400).json({ message: 'Biệt danh không được kết thúc bằng chữ "bot" (dành cho máy)' });
+        const taken = await nameTakenBy(nick, req.player.id);
+        if (taken === 'member') return res.status(409).json({ message: 'Biệt danh trùng tên một thành viên khác trong CLB' });
+        if (taken) return res.status(409).json({ message: 'Biệt danh này đã có người dùng' });
+        prof.nickname = nick;
+      }
+      await prof.save();
+      res.json({ success: true, nickname: prof.nickname || '' });
+    } catch (error) {
+      console.error('Nickname error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
   // GET /api/game/me
   me: async (req, res) => {
     try {
@@ -121,7 +165,7 @@ const gameController = {
   // Bot results never touch the online rating: they only unlock the next bot and feed personal records.
   botResult: async (req, res) => {
     try {
-      const level = toInt(req.body.level, 1, 4);
+      const level = toInt(req.body.level, 1, BOT_POINTS.length);
       const won = !!req.body.won;
       const points = Array.isArray(req.body.points) ? req.body.points.slice(0, 2).map((v) => toInt(v, 0, 30)) : [0, 0];
       const games = Array.isArray(req.body.games) ? req.body.games.slice(0, 3).map((g) => (Array.isArray(g) ? g.slice(0, 2).map((v) => toInt(v, 0, 30)) : [0, 0])) : [points];
@@ -138,19 +182,33 @@ const gameController = {
       const botName = rawName || `Bot cấp ${level}`;
 
       const prof = await ensureProfile(req.player);
-      if (level > prof.botLevel) return res.status(400).json({ message: 'Cấp độ này chưa được mở khoá' });
-      let unlocked = null;
+      let gained = 0;
+      let capped = false;
       if (won) {
         const wins = [...prof.botWins];
+        while (wins.length < BOT_POINTS.length) wins.push(0);
         wins[level - 1] = (wins[level - 1] || 0) + 1;
         prof.botWins = wins;
-        if (level === prof.botLevel && level < 4) {
-          prof.botLevel = level + 1;
-          unlocked = level + 1;
+        // Rating from bot wins: more for harder levels, capped per day (Vietnam time), and none for
+        // results posted faster than a real match could be played.
+        const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+        if (prof.botPointsDay !== day) {
+          prof.botPointsDay = day;
+          prof.botPointsToday = 0;
         }
+        const tooFast = prof.lastBotAt && Date.now() - prof.lastBotAt.getTime() < MIN_BOT_MATCH_MS;
+        gained = tooFast ? 0 : Math.min(BOT_POINTS[level - 1], BOT_DAILY_CAP - prof.botPointsToday);
+        capped = gained < BOT_POINTS[level - 1];
+        if (gained > 0) {
+          prof.botPointsToday += gained;
+          prof.rating += gained;
+          prof.peakRating = Math.max(prof.peakRating, prof.rating);
+        }
+        if (level >= prof.botLevel) prof.botLevel = Math.min(BOT_POINTS.length, level + 1);
       } else {
         prof.botLosses++;
       }
+      prof.lastBotAt = new Date();
       prof.maxSmash = Math.max(prof.maxSmash, stats.maxSmash);
       prof.longestRally = Math.max(prof.longestRally, longestRally);
       prof.lastPlayedAt = new Date();
@@ -168,7 +226,7 @@ const gameController = {
         longestRally,
       });
 
-      res.json({ success: true, profile: prof, unlocked });
+      res.json({ success: true, profile: prof, gained, capped, rating: prof.rating });
     } catch (error) {
       console.error('Bot result error:', error);
       res.status(500).json({ message: 'Lỗi server' });

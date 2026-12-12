@@ -13,7 +13,13 @@ const GameProfileSchema = new mongoose.Schema(
     streak: { type: Number, default: 0 },
     bestStreak: { type: Number, default: 0 },
     botLevel: { type: Number, default: 1 },
-    botWins: { type: [Number], default: [0, 0, 0, 0] },
+    // Wins per bot level (5 levels). Bot wins add a little rating, capped per day.
+    botWins: { type: [Number], default: [0, 0, 0, 0, 0] },
+    botPointsDay: { type: String, default: '' },
+    botPointsToday: { type: Number, default: 0 },
+    lastBotAt: { type: Date },
+    // Optional in-game name for members (guests already pick their own name).
+    nickname: { type: String, trim: true, maxlength: 20 },
     botLosses: { type: Number, default: 0 },
     maxSmash: { type: Number, default: 0 },
     longestRally: { type: Number, default: 0 },
@@ -32,6 +38,11 @@ GameProfileSchema.statics.ensure = async function ensure(memberId, kind = 'Membe
     if (err.code === 11000) return this.findOne({ member: memberId });
     throw err;
   }
+};
+
+// Bot ladder went from 4 to 5 levels with a new easiest level 1: shift old win counts up one.
+GameProfileSchema.statics.migrateBotLevels = function migrateBotLevels() {
+  return this.updateMany({ 'botWins.4': { $exists: false } }, [{ $set: { botWins: { $concatArrays: [[0], { $slice: [{ $ifNull: ['$botWins', []] }, 4] }] } } }]);
 };
 
 module.exports = mongoose.model('GameProfile', GameProfileSchema);

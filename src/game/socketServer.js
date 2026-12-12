@@ -24,6 +24,9 @@ const REMATCH_WINDOW_MS = 30000;
 const players = new Map(); // userId -> player record
 const invites = new Map(); // inviteId -> { id, from, to, format, ranked, timer }
 const matches = new Map(); // matchId -> Match
+const rooms = new Map(); // code -> { code, host, format, ranked, timer }: private rooms joined by code/link
+const ROOM_TTL_MS = 15 * 60 * 1000;
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I: easy to read out loud
 let queue = []; // userIds waiting for a ranked match
 let nsp = null;
 let lobbyTimer = null;
@@ -54,6 +57,28 @@ function leaveQueue(p) {
   const before = queue.length;
   queue = queue.filter((id) => id !== p.userId);
   if (queue.length !== before && p.status === 'queue') setStatus(p, 'idle');
+}
+
+function newRoomCode() {
+  for (;;) {
+    let c = '';
+    for (let i = 0; i < 5; i++) c += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+    if (!rooms.has(c)) return c;
+  }
+}
+
+// Close the room this player hosts (if any). reason goes to the host's page.
+function closeRoomOf(userId, reason) {
+  for (const r of rooms.values()) {
+    if (r.host !== userId) continue;
+    clearTimeout(r.timer);
+    rooms.delete(r.code);
+    const host = players.get(userId);
+    if (host) {
+      if (reason) host.socket?.emit('room:closed', { code: r.code, reason });
+      if (host.status === 'room') setStatus(host, 'idle');
+    }
+  }
 }
 
 function cancelInvitesOf(userId) {
@@ -144,6 +169,7 @@ class Match {
     for (const pl of this.p) {
       leaveQueue(pl);
       cancelInvitesOf(pl.userId);
+      closeRoomOf(pl.userId, null);
       setStatus(pl, 'match', this.id);
     }
     this.emit(0, 'match:start', this.stateFor(0));
@@ -492,7 +518,7 @@ function attachGameServer(httpServer) {
       old.disconnect(true);
     }
     if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, rtt: 120 };
-    Object.assign(pl, { kind: u.kind, name: u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
+    Object.assign(pl, { kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
     players.set(u.id, pl);
     socket.join('lobby');
 
@@ -543,6 +569,47 @@ function attachGameServer(httpServer) {
       invites.set(inv.id, inv);
       target.socket.emit('invite:received', { id: inv.id, from: publicPlayer(pl), format: inv.format, ranked: inv.ranked, ttl: INVITE_TTL_MS });
       reply({ ok: true, id: inv.id, ttl: INVITE_TTL_MS });
+    });
+
+    // ---- private rooms: create, share the code or link, the first person to join plays
+    socket.on('room:create', ({ format, ranked } = {}, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      if (pl.status !== 'idle') return reply({ ok: false, message: 'Bạn đang bận' });
+      cancelInvitesOf(pl.userId);
+      const room = { code: newRoomCode(), host: pl.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: !!ranked };
+      room.timer = setTimeout(() => closeRoomOf(pl.userId, 'expired'), ROOM_TTL_MS);
+      rooms.set(room.code, room);
+      setStatus(pl, 'room');
+      reply({ ok: true, code: room.code, format: room.format, ranked: room.ranked, ttl: ROOM_TTL_MS });
+    });
+
+    socket.on('room:close', () => closeRoomOf(pl.userId, null));
+
+    // After a member changes their nickname on the page: refresh the name others see.
+    socket.on('me:refresh', async () => {
+      try {
+        const p2 = await loadProfile(u.id, u.kind);
+        pl.name = (u.kind === 'Member' && p2.nickname) || u.name;
+        broadcastLobby();
+      } catch {
+        /* keep the old name */
+      }
+    });
+
+    socket.on('room:join', ({ code } = {}, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      const room = rooms.get(String(code || '').trim().toUpperCase());
+      if (!room) return reply({ ok: false, message: 'Không tìm thấy phòng (sai mã hoặc phòng đã đóng)' });
+      if (room.host === pl.userId) return reply({ ok: false, message: 'Đây là phòng của bạn, hãy gửi mã cho bạn bè' });
+      const host = players.get(room.host);
+      if (!host || !host.connected || host.status !== 'room') {
+        closeRoomOf(room.host, null);
+        return reply({ ok: false, message: 'Chủ phòng đã rời đi' });
+      }
+      if (pl.status === 'queue') leaveQueue(pl);
+      if (pl.status !== 'idle' && pl.status !== 'queue' && pl.status !== 'bot') return reply({ ok: false, message: 'Bạn đang bận' });
+      reply({ ok: true });
+      new Match(host, pl, room.format, room.ranked).start();
     });
 
     socket.on('invite:respond', ({ id, accept } = {}) => {
@@ -613,6 +680,7 @@ function attachGameServer(httpServer) {
       pl.connected = false;
       leaveQueue(pl);
       cancelInvitesOf(pl.userId);
+      closeRoomOf(pl.userId, null);
       const m = pl.matchId && matches.get(pl.matchId);
       if (m && m.phase !== 'over') m.onDisconnect(pl);
       else players.delete(pl.userId);

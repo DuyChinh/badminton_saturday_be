@@ -31,6 +31,7 @@ const player = (req, res, next) => {
 router.get('/leaderboard', gameController.leaderboard);
 router.post('/guest', gameController.guest);
 router.get('/me', player, gameController.me);
+router.post('/nickname', player, gameController.nickname);
 router.post('/bot-result', player, gameController.botResult);
 
 module.exports = router;
