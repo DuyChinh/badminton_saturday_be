@@ -1,7 +1,7 @@
 const { Server } = require('socket.io');
-const jwt = require('jsonwebtoken');
-const config = require('../config');
 const Member = require('../models/Member');
+const GameGuest = require('../models/GameGuest');
+const { verifyGuestToken, verifyMemberToken } = require('./identity');
 const GameProfile = require('../models/GameProfile');
 const GameMatch = require('../models/GameMatch');
 const phys = require('./physics');
@@ -32,7 +32,7 @@ const sideSign = (i) => (i === 0 ? -1 : 1);
 const rid = () => Math.random().toString(36).slice(2, 10);
 
 function publicPlayer(p) {
-  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status };
+  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status, guest: p.kind === 'GameGuest' };
 }
 
 function broadcastLobby() {
@@ -69,7 +69,7 @@ function cancelInvitesOf(userId) {
   }
 }
 
-const loadProfile = (userId) => GameProfile.ensure(userId);
+const loadProfile = (userId, kind) => GameProfile.ensure(userId, kind);
 
 function eloDelta(ra, rb, scoreA, k = 32) {
   const expected = 1 / (1 + Math.pow(10, (rb - ra) / 400));
@@ -327,7 +327,7 @@ class Match {
     try {
       await Promise.all(
         this.p.map(async (pl, i) => {
-          const prof = await loadProfile(pl.userId);
+          const prof = await loadProfile(pl.userId, pl.kind);
           const won = winner === i;
           if (this.ranked) {
             prof.rating += deltas[i];
@@ -353,6 +353,7 @@ class Match {
         format: this.formatId,
         players: this.p.map((pl, i) => ({
           member: pl.userId,
+          guest: pl.kind === 'GameGuest',
           name: pl.name,
           avatarUrl: pl.avatarUrl,
           ratingBefore: pl.rating - deltas[i],
@@ -450,11 +451,22 @@ function attachGameServer(httpServer) {
     try {
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('AUTH_REQUIRED'));
-      const decoded = jwt.verify(token, config.JWT_SECRET);
-      if (decoded.role !== 'user') return next(new Error('MEMBERS_ONLY'));
-      const member = await Member.findById(decoded.id).select('name avatarUrl');
-      if (!member) return next(new Error('AUTH_REQUIRED'));
-      socket.data.user = { id: String(member._id), name: member.name, avatarUrl: member.avatarUrl || '' };
+      // A club member's login token, or a guest's game token (different secret).
+      let memberId = null;
+      try {
+        memberId = verifyMemberToken(token);
+      } catch {
+        /* maybe a guest */
+      }
+      if (memberId) {
+        const member = await Member.findById(memberId).select('name avatarUrl');
+        if (!member) return next(new Error('AUTH_REQUIRED'));
+        socket.data.user = { id: String(member._id), kind: 'Member', name: member.name, avatarUrl: member.avatarUrl || '' };
+        return next();
+      }
+      const guest = await GameGuest.findById(verifyGuestToken(token)).select('name');
+      if (!guest) return next(new Error('AUTH_REQUIRED'));
+      socket.data.user = { id: String(guest._id), kind: 'GameGuest', name: guest.name, avatarUrl: '' };
       next();
     } catch {
       next(new Error('AUTH_REQUIRED'));
@@ -465,7 +477,7 @@ function attachGameServer(httpServer) {
     const u = socket.data.user;
     let prof;
     try {
-      prof = await loadProfile(u.id);
+      prof = await loadProfile(u.id, u.kind);
     } catch (err) {
       socket.emit('fatal', { message: 'Không tải được hồ sơ game' });
       socket.disconnect(true);
@@ -479,8 +491,8 @@ function attachGameServer(httpServer) {
       pl.socket = null;
       old.disconnect(true);
     }
-    if (!pl) pl = { userId: u.id, status: 'idle', matchId: null, rtt: 120 };
-    Object.assign(pl, { name: u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
+    if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, rtt: 120 };
+    Object.assign(pl, { kind: u.kind, name: u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
     players.set(u.id, pl);
     socket.join('lobby');
 

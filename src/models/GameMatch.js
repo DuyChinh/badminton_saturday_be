@@ -2,7 +2,8 @@ const mongoose = require('mongoose');
 
 const SideSchema = new mongoose.Schema(
   {
-    member: { type: mongoose.Schema.Types.ObjectId, ref: 'Member' },
+    member: { type: mongoose.Schema.Types.ObjectId },
+    guest: { type: Boolean, default: false },
     name: String,
     avatarUrl: String,
     bot: { type: Number, default: null },

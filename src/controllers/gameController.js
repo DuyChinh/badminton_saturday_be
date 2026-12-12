@@ -1,5 +1,8 @@
 const GameProfile = require('../models/GameProfile');
 const GameMatch = require('../models/GameMatch');
+const GameGuest = require('../models/GameGuest');
+const Member = require('../models/Member');
+const { signGuestToken, verifyGuestToken, nameKey } = require('../game/identity');
 
 const toInt = (v, lo, hi) => {
   const n = Math.round(Number(v));
@@ -7,7 +10,12 @@ const toInt = (v, lo, hi) => {
   return Math.max(lo, Math.min(hi, n));
 };
 
-const ensureProfile = (memberId) => GameProfile.ensure(memberId);
+const ensureProfile = (player) => GameProfile.ensure(player.id, player.kind);
+
+// Guest sign-ups per IP, to keep the collection from being flooded.
+const signups = new Map();
+const SIGNUP_LIMIT = 20;
+const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
 
 // Fastest smash the model can produce (perfect jump smash, full stamina), in displayed km/h.
 const MAX_SMASH_KMH = 360;
@@ -19,11 +27,12 @@ const gameController = {
       const rows = await GameProfile.find({ $or: [{ wins: { $gt: 0 } }, { losses: { $gt: 0 } }] })
         .sort({ rating: -1, wins: -1 })
         .limit(50)
-        .populate('member', 'name avatarUrl memberCode');
+        .populate('member', 'name avatarUrl');
       const data = rows
         .filter((r) => r.member)
         .map((r) => ({
           memberId: r.member._id,
+          guest: r.kind === 'GameGuest',
           name: r.member.name,
           avatarUrl: r.member.avatarUrl,
           rating: r.rating,
@@ -47,12 +56,60 @@ const gameController = {
     }
   },
 
+  // POST /api/game/guest  { name }  (+ X-Game-Guest to rename an existing guest)
+  // Gives a visitor a game-only identity so their results are stored like a member's.
+  guest: async (req, res) => {
+    try {
+      const name = String(req.body?.name || '')
+        .replace(/[\u0000-\u001f<>]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (name.length < 2 || name.length > 20) return res.status(400).json({ message: 'Tên cần từ 2 đến 20 ký tự' });
+      const key = nameKey(name);
+      if (/\bbot$/.test(key)) return res.status(400).json({ message: 'Tên không được kết thúc bằng chữ "bot" (dành cho máy)' });
+
+      // A guest must not pass as a club member.
+      const members = await Member.find().select('name').lean();
+      if (members.some((m) => nameKey(m.name) === key)) {
+        return res.status(409).json({ code: 'NAME_IS_MEMBER', message: 'Tên này trùng một thành viên CLB. Hãy đăng nhập nếu đó là bạn, hoặc chọn tên khác.' });
+      }
+
+      let existing = null;
+      const old = req.headers['x-game-guest'];
+      if (old) {
+        try {
+          existing = await GameGuest.findById(verifyGuestToken(String(old)));
+        } catch {
+          /* stale token: register a new guest */
+        }
+      }
+      if (!existing) {
+        const ip = req.ip || 'x';
+        const now = Date.now();
+        const hits = (signups.get(ip) || []).filter((t) => now - t < SIGNUP_WINDOW_MS);
+        if (hits.length >= SIGNUP_LIMIT) return res.status(429).json({ message: 'Thử lại sau ít phút nhé' });
+        hits.push(now);
+        signups.set(ip, hits);
+      }
+
+      const guest = existing || new GameGuest();
+      guest.name = name;
+      guest.lastSeenAt = new Date();
+      await guest.save();
+      await GameProfile.ensure(guest._id, 'GameGuest');
+      res.json({ success: true, token: signGuestToken(guest), guest: { id: String(guest._id), name: guest.name } });
+    } catch (error) {
+      console.error('Guest error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
   // GET /api/game/me
   me: async (req, res) => {
     try {
-      const prof = await ensureProfile(req.user.id);
+      const prof = await ensureProfile(req.player);
       const rank = (await GameProfile.countDocuments({ rating: { $gt: prof.rating }, $or: [{ wins: { $gt: 0 } }, { losses: { $gt: 0 } }] })) + 1;
-      const recent = await GameMatch.find({ 'players.member': req.user.id }).sort({ createdAt: -1 }).limit(10).lean();
+      const recent = await GameMatch.find({ 'players.member': req.player.id }).sort({ createdAt: -1 }).limit(10).lean();
       res.json({ success: true, profile: prof, rank: prof.wins + prof.losses > 0 ? rank : null, recent });
     } catch (error) {
       console.error('Game profile error:', error);
@@ -80,7 +137,7 @@ const gameController = {
       const rawName = typeof req.body.botName === 'string' ? req.body.botName.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : '';
       const botName = rawName || `Bot cấp ${level}`;
 
-      const prof = await ensureProfile(req.user.id);
+      const prof = await ensureProfile(req.player);
       if (level > prof.botLevel) return res.status(400).json({ message: 'Cấp độ này chưa được mở khoá' });
       let unlocked = null;
       if (won) {
@@ -103,7 +160,7 @@ const gameController = {
         mode: 'bot',
         format: ['quick', 'standard', 'bo3'].includes(req.body.format) ? req.body.format : 'quick',
         players: [
-          { member: req.user.id, smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
+          { member: req.player.id, guest: req.player.kind === 'GameGuest', smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
           { bot: level, name: botName },
         ],
         games,
