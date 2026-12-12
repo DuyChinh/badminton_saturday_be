@@ -3,6 +3,7 @@ const GameMatch = require('../models/GameMatch');
 const GameGuest = require('../models/GameGuest');
 const Member = require('../models/Member');
 const { signGuestToken, verifyGuestToken, nameKey } = require('../game/identity');
+const shop = require('../game/shopCatalog');
 
 const toInt = (v, lo, hi) => {
   const n = Math.round(Number(v));
@@ -20,6 +21,10 @@ const cleanName = (v) =>
 
 // A chosen name (guest name or member nickname) must not pass as another club member or take
 // someone's nickname. selfId: the member choosing it, who may of course use their own name.
+// Starter kit is always owned.
+const ownedOf = (prof) => [...new Set([...Object.values(shop.STARTER), ...((prof && prof.owned) || [])])];
+const tooFastForCoins = (prof) => prof.lastBotAt && Date.now() - prof.lastBotAt.getTime() < MIN_BOT_MATCH_MS;
+
 async function nameTakenBy(name, selfId = null) {
   const key = nameKey(name);
   const members = await Member.find().select('name').lean();
@@ -148,6 +153,72 @@ const gameController = {
     }
   },
 
+  // GET /api/game/shop  (catalog for everyone; balance and gear when a player is known)
+  shop: async (req, res) => {
+    try {
+      const out = { success: true, items: shop.CATALOG, caps: shop.CAPS, revivePrice: shop.REVIVE_PRICE };
+      if (req.player) {
+        const prof = await ensureProfile(req.player);
+        Object.assign(out, { coins: prof.coins, owned: ownedOf(prof), equipped: shop.equippedOf(prof) });
+      }
+      res.json(out);
+    } catch (error) {
+      console.error('Shop error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
+  // POST /api/game/shop/buy  { itemId }  -> buys and equips it
+  buy: async (req, res) => {
+    try {
+      const item = shop.BY_ID.get(String(req.body?.itemId || ''));
+      if (!item) return res.status(404).json({ message: 'Không có món đồ này' });
+      const prof = await ensureProfile(req.player);
+      const owned = ownedOf(prof);
+      if (owned.includes(item.id)) return res.status(409).json({ message: 'Bạn đã có món này rồi' });
+      // atomic: only succeeds while the balance covers the price, so double clicks cannot overspend
+      const upd = await GameProfile.findOneAndUpdate(
+        { _id: prof._id, coins: { $gte: item.price }, owned: { $ne: item.id } },
+        { $inc: { coins: -item.price }, $addToSet: { owned: item.id }, $set: { [`equipped.${item.type}`]: item.id } },
+        { new: true }
+      );
+      if (!upd) return res.status(400).json({ message: 'Không đủ xu để mua' });
+      res.json({ success: true, coins: upd.coins, owned: ownedOf(upd), equipped: shop.equippedOf(upd) });
+    } catch (error) {
+      console.error('Buy error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
+  // POST /api/game/shop/equip  { itemId }
+  equip: async (req, res) => {
+    try {
+      const item = shop.BY_ID.get(String(req.body?.itemId || ''));
+      if (!item) return res.status(404).json({ message: 'Không có món đồ này' });
+      const prof = await ensureProfile(req.player);
+      if (!ownedOf(prof).includes(item.id)) return res.status(403).json({ message: 'Bạn chưa sở hữu món này' });
+      prof.set(`equipped.${item.type}`, item.id);
+      await prof.save();
+      res.json({ success: true, equipped: shop.equippedOf(prof) });
+    } catch (error) {
+      console.error('Equip error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
+  // POST /api/game/revive  (bot matches; online matches buy it over the socket)
+  revive: async (req, res) => {
+    try {
+      const prof = await ensureProfile(req.player);
+      const upd = await GameProfile.findOneAndUpdate({ _id: prof._id, coins: { $gte: shop.REVIVE_PRICE } }, { $inc: { coins: -shop.REVIVE_PRICE } }, { new: true });
+      if (!upd) return res.status(400).json({ message: `Cần ${shop.REVIVE_PRICE} xu để mua Revive` });
+      res.json({ success: true, coins: upd.coins });
+    } catch (error) {
+      console.error('Revive error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
   // GET /api/game/me
   me: async (req, res) => {
     try {
@@ -208,6 +279,14 @@ const gameController = {
       } else {
         prof.botLosses++;
       }
+      // Coins for a win: by level, capped per day; same anti-spam rule as rating.
+      let coinsGained = 0;
+      if (won && !tooFastForCoins(prof)) {
+        prof.coinDay();
+        coinsGained = Math.max(0, Math.min(shop.BOT_COINS[level - 1], shop.BOT_COINS_DAILY_CAP - prof.botCoinsToday));
+        prof.botCoinsToday += coinsGained;
+        prof.coins += coinsGained;
+      }
       prof.lastBotAt = new Date();
       prof.maxSmash = Math.max(prof.maxSmash, stats.maxSmash);
       prof.longestRally = Math.max(prof.longestRally, longestRally);
@@ -226,7 +305,7 @@ const gameController = {
         longestRally,
       });
 
-      res.json({ success: true, profile: prof, gained, capped, rating: prof.rating });
+      res.json({ success: true, profile: prof, gained, capped, rating: prof.rating, coinsGained, coins: prof.coins });
     } catch (error) {
       console.error('Bot result error:', error);
       res.status(500).json({ message: 'Lỗi server' });

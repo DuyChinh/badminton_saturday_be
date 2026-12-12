@@ -5,6 +5,7 @@ const { verifyGuestToken, verifyMemberToken } = require('./identity');
 const GameProfile = require('../models/GameProfile');
 const GameMatch = require('../models/GameMatch');
 const phys = require('./physics');
+const shop = require('./shopCatalog');
 
 // Online badminton: lobby presence, challenges, ranked matchmaking and a server-side umpire.
 //
@@ -35,7 +36,7 @@ const sideSign = (i) => (i === 0 ? -1 : 1);
 const rid = () => Math.random().toString(36).slice(2, 10);
 
 function publicPlayer(p) {
-  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status, guest: p.kind === 'GameGuest' };
+  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status, guest: p.kind === 'GameGuest', gear: p.gear || shop.STARTER };
 }
 
 function broadcastLobby() {
@@ -123,7 +124,31 @@ class Match {
     this.dcTimers = [null, null];
     this.rematch = new Set();
     this.result = null;
+    this.revives = new Map(); // `${playerIdx}:${gameNo}` -> used
     matches.set(this.id, this);
+  }
+
+  // Revive: one bottle per player per game, only between rallies, paid in coins.
+  async onRevive(pl, reply) {
+    const i = this.idx(pl);
+    if (i < 0 || this.phase === 'over') return reply({ ok: false, message: 'Trận đã kết thúc' });
+    if (this.phase === 'rally') return reply({ ok: false, message: 'Chỉ uống được khi cầu đã chết' });
+    const key = `${i}:${this.score.history.length}`;
+    if (this.revives.has(key)) return reply({ ok: false, message: 'Mỗi ván chỉ được 1 chai Revive' });
+    this.revives.set(key, true);
+    try {
+      const prof = await loadProfile(pl.userId, pl.kind);
+      const upd = await GameProfile.findOneAndUpdate({ _id: prof._id, coins: { $gte: shop.REVIVE_PRICE } }, { $inc: { coins: -shop.REVIVE_PRICE } }, { new: true });
+      if (!upd) {
+        this.revives.delete(key);
+        return reply({ ok: false, message: `Cần ${shop.REVIVE_PRICE} xu để mua Revive` });
+      }
+      reply({ ok: true, coins: upd.coins });
+      this.emitBoth('match:revive', { from: i });
+    } catch {
+      this.revives.delete(key);
+      reply({ ok: false, message: 'Lỗi máy chủ, thử lại nhé' });
+    }
   }
 
   idx(p) {
@@ -353,6 +378,10 @@ class Match {
     }
     this.later('cleanup', REMATCH_WINDOW_MS, () => matches.delete(this.id));
 
+    const coinsGot = [0, 0];
+    // No coins for a walkover before a real match was played (stops farming with a second account).
+    const pointsPlayed = [...this.score.history, this.score.points].reduce((n, g) => n + (g?.[0] || 0) + (g?.[1] || 0), 0);
+    const playedEnough = endedBy !== 'forfeit' || pointsPlayed >= 6;
     try {
       await Promise.all(
         this.p.map(async (pl, i) => {
@@ -362,6 +391,14 @@ class Match {
             prof.rating += deltas[i];
             prof.peakRating = Math.max(prof.peakRating, prof.rating);
             pl.rating = prof.rating;
+          }
+          if (won && playedEnough) {
+            prof.coinDay();
+            const want = this.ranked ? shop.ONLINE_COINS.ranked : shop.ONLINE_COINS.friendly;
+            const got = Math.max(0, Math.min(want, shop.ONLINE_COINS_DAILY_CAP - prof.onlineCoinsToday));
+            prof.onlineCoinsToday += got;
+            prof.coins += got;
+            coinsGot[i] = got;
           }
           if (won) {
             prof.wins++;
@@ -375,6 +412,7 @@ class Match {
           prof.longestRally = Math.max(prof.longestRally, this.longestRally);
           prof.lastPlayedAt = new Date();
           await prof.save();
+          this.emit(i, 'match:coins', { gained: coinsGot[i], coins: prof.coins });
         })
       );
       await GameMatch.create({
@@ -521,7 +559,7 @@ function attachGameServer(httpServer) {
       old.disconnect(true);
     }
     if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, rtt: 120 };
-    Object.assign(pl, { kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
+    Object.assign(pl, { gear: shop.equippedOf(prof), kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
     players.set(u.id, pl);
     socket.join('lobby');
 
@@ -594,6 +632,7 @@ function attachGameServer(httpServer) {
       try {
         const p2 = await loadProfile(u.id, u.kind);
         pl.name = (u.kind === 'Member' && p2.nickname) || u.name;
+        pl.gear = shop.equippedOf(p2);
         broadcastLobby();
       } catch {
         /* keep the old name */
@@ -650,13 +689,20 @@ function attachGameServer(httpServer) {
       const z = Number.isFinite(+d.z) ? Math.max(-3.6, Math.min(3.6, +d.z)) : 0;
       pl.lastPos = { x, z };
       if (opp?.socket) {
-        opp.socket.volatile.emit('match:pos', { x, z, y: +d.y || 0, st: +d.st || 0, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power', sv: d.sv === 'u' ? 'u' : 'o' });
+        opp.socket.volatile.emit('match:pos', { x, z, y: +d.y || 0, st: +d.st || 0, br: Number.isFinite(+d.br) ? +d.br : 100, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power', sv: d.sv === 'u' ? 'u' : 'o' });
       }
     });
 
     socket.on('match:hit', (h) => {
       const m = pl.matchId && matches.get(pl.matchId);
       if (m) m.onHit(pl, h);
+    });
+
+    socket.on('match:revive', (_, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      const m = pl.matchId && matches.get(pl.matchId);
+      if (!m) return reply({ ok: false, message: 'Không ở trong trận' });
+      m.onRevive(pl, reply);
     });
 
     socket.on('match:emote', (e) => {
