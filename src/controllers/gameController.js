@@ -21,8 +21,11 @@ const cleanName = (v) =>
 
 // A chosen name (guest name or member nickname) must not pass as another club member or take
 // someone's nickname. selfId: the member choosing it, who may of course use their own name.
-// Starter kit is always owned.
-const ownedOf = (prof) => [...new Set([...Object.values(shop.STARTER), ...((prof && prof.owned) || [])])];
+// Starter kit + the player's 2 assigned starter shirts are always owned.
+const ownedOf = (prof) => {
+  const eq = shop.equippedOf(prof);
+  return [...new Set([shop.STARTER.racket, shop.STARTER.shoes, shop.STARTER.shorts, eq.shirt, eq.shirtAlt, ...((prof && prof.owned) || [])])];
+};
 const tooFastForCoins = (prof) => prof.lastBotAt && Date.now() - prof.lastBotAt.getTime() < MIN_BOT_MATCH_MS;
 
 async function nameTakenBy(name, selfId = null) {
@@ -197,16 +200,31 @@ const gameController = {
     }
   },
 
-  // POST /api/game/shop/equip  { itemId }
+  // POST /api/game/shop/equip  { itemId, slot? }
+  // For shirts: slot can be 'shirt' (Áo chính / Sân nhà) or 'shirtAlt' (Áo phụ / Sân khách).
   equip: async (req, res) => {
     try {
       const item = shop.BY_ID.get(String(req.body?.itemId || ''));
       if (!item) return res.status(404).json({ message: 'Không có món đồ này' });
       const prof = await ensureProfile(req.player);
-      if (!ownedOf(prof).includes(item.id)) return res.status(403).json({ message: 'Bạn chưa sở hữu món này' });
-      prof.set(`equipped.${item.type}`, item.id);
+      const owned = ownedOf(prof);
+      if (!owned.includes(item.id) && item.price > 0) return res.status(403).json({ message: 'Bạn chưa sở hữu món này' });
+
+      const cur = shop.equippedOf(prof);
+      if (item.type === 'shirt') {
+        const targetSlot = req.body?.slot === 'shirtAlt' ? 'shirtAlt' : 'shirt';
+        const otherSlot = targetSlot === 'shirt' ? 'shirtAlt' : 'shirt';
+        // If picking the shirt already in the other slot, swap them cleanly so both shirts remain distinct!
+        if (cur[otherSlot] === item.id) {
+          prof.set(`equipped.${otherSlot}`, cur[targetSlot]);
+        }
+        prof.set(`equipped.${targetSlot}`, item.id);
+        if (!prof.owned.includes(item.id)) prof.owned.push(item.id);
+      } else {
+        prof.set(`equipped.${item.type}`, item.id);
+      }
       await prof.save();
-      res.json({ success: true, equipped: shop.equippedOf(prof) });
+      res.json({ success: true, owned: ownedOf(prof), equipped: shop.equippedOf(prof) });
     } catch (error) {
       console.error('Equip error:', error);
       res.status(500).json({ message: 'Lỗi server' });

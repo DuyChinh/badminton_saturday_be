@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const shop = require('../game/shopCatalog');
 
 // One per player (club member or guest): online rating plus bot-ladder progress for the badminton game.
 const GameProfileSchema = new mongoose.Schema(
@@ -28,6 +29,7 @@ const GameProfileSchema = new mongoose.Schema(
       racket: { type: String, default: 'basic-racket' },
       shoes: { type: String, default: 'basic-shoes' },
       shirt: { type: String, default: 'basic-shirt' },
+      shirtAlt: { type: String, default: 'starter-shirt-navy' },
       shorts: { type: String, default: 'basic-shorts' },
     },
     // Optional in-game name for members (guests already pick their own name).
@@ -43,9 +45,28 @@ const GameProfileSchema = new mongoose.Schema(
 GameProfileSchema.index({ rating: -1 });
 
 // Find or create without racing: the game page opens its socket and calls /game/me at the same time.
+// Every brand-new player receives 2 random contrasting starter shirts so players rarely clash colors!
 GameProfileSchema.statics.ensure = async function ensure(memberId, kind = 'Member') {
   try {
-    return await this.findOneAndUpdate({ member: memberId }, { $setOnInsert: { member: memberId, kind } }, { upsert: true, new: true });
+    const { shirt, shirtAlt } = shop.randomStarterShirts();
+    return await this.findOneAndUpdate(
+      { member: memberId },
+      {
+        $setOnInsert: {
+          member: memberId,
+          kind,
+          owned: [shirt, shirtAlt],
+          equipped: {
+            racket: shop.STARTER.racket,
+            shoes: shop.STARTER.shoes,
+            shirt,
+            shirtAlt,
+            shorts: shop.STARTER.shorts,
+          },
+        },
+      },
+      { upsert: true, new: true }
+    );
   } catch (err) {
     if (err.code === 11000) return this.findOne({ member: memberId });
     throw err;

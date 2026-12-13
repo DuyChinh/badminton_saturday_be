@@ -108,11 +108,18 @@ function eloDelta(ra, rb, scoreA, k = 32) {
 // ------------------------------------------------------------------ match
 
 class Match {
+  // `a` is the Home player (Chủ nhà / Chủ phòng): keeps their chosen shirt.
+  // `b` is the Away player: automatically switched to their 2nd shirt (or contrasting color) if shirts clash!
   constructor(a, b, format, ranked) {
     this.id = rid();
     this.ranked = ranked;
     this.formatId = phys.FORMATS[format] ? format : 'quick';
-    this.p = Math.random() < 0.5 ? [a, b] : [b, a];
+    const swapped = Math.random() < 0.5;
+    this.p = swapped ? [b, a] : [a, b];
+    this.homeIdx = swapped ? 1 : 0;
+    const kits = shop.resolveMatchKits(a.gear || shop.STARTER, b.gear || shop.STARTER, b.owned || []);
+    this.matchGear = swapped ? [kits.away, kits.home] : [kits.home, kits.away];
+    this.awaySwapped = kits.awaySwapped;
     this.score = phys.createScore(this.formatId, Math.random() < 0.5 ? 0 : 1);
     this.phase = 'countdown';
     this.seq = 0;
@@ -191,9 +198,11 @@ class Match {
     return {
       id: this.id,
       you: i,
+      home: this.homeIdx,
+      awaySwapped: this.awaySwapped,
       ranked: this.ranked,
       format: this.formatId,
-      players: this.p.map(publicPlayer),
+      players: this.p.map((pl, idx) => ({ ...publicPlayer(pl), gear: this.matchGear?.[idx] || pl.gear || shop.STARTER, isHome: idx === this.homeIdx })),
       points: this.score.points,
       games: this.score.games,
       history: this.score.history,
@@ -599,7 +608,7 @@ function attachGameServer(httpServer) {
       old.disconnect(true);
     }
     if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, rtt: 120 };
-    Object.assign(pl, { gear: shop.equippedOf(prof), kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
+    Object.assign(pl, { gear: shop.equippedOf(prof), owned: prof.owned || [], kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
     players.set(u.id, pl);
     socket.join('lobby');
 
@@ -673,6 +682,7 @@ function attachGameServer(httpServer) {
         const p2 = await loadProfile(u.id, u.kind);
         pl.name = (u.kind === 'Member' && p2.nickname) || u.name;
         pl.gear = shop.equippedOf(p2);
+        pl.owned = p2.owned || [];
         pl.rating = p2.rating;
         broadcastLobby();
       } catch {

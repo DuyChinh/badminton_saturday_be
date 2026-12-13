@@ -12,11 +12,18 @@
 // Gear stats apply in bot matches and friendly matches. Ranked matches ignore them.
 
 const CATALOG = [
-  // ---- starter kit: everyone owns it
-  { id: 'basic-racket', type: 'racket', brand: 'basic', name: 'Vợt tập phổ thông', price: 0, stats: {}, specs: { weight: '5U (~78 g)', balance: 'Cân bằng', flex: 'Dẻo', tension: '≤ 22 lbs', style: 'Làm quen' }, look: { color: '#9CA3AF', accent: '#E5E7EB' } },
-  { id: 'basic-shoes', type: 'shoes', brand: 'basic', name: 'Giày thể thao', price: 0, stats: {}, specs: { weight: '~360 g', cushion: 'Đệm EVA', sole: 'Cao su thường' }, look: { color: '#F4F6F8', accent: '#9CA3AF' } },
-  { id: 'basic-shirt', type: 'shirt', brand: 'basic', name: 'Áo CLB Thứ Bảy', price: 0, stats: {}, specs: { fabric: 'Polyester', fit: 'Regular' }, look: { color: '#10B981', accent: '#065F46' } },
+  // ---- starter kit: every new player receives 2 contrasting starter shirts randomly + basic racket/shoes/shorts
+  { id: 'basic-racket', type: 'racket', brand: 'basic', name: 'Vợt tập phổ thông', price: 0, stats: {}, specs: { weight: '5U (~78 g)', balance: 'Cân bằng', flex: 'Dẻo', tension: '≤ 22 lbs', style: 'Làm quen' }, look: { color: '#14181F', accent: '#DC2626' } },
+  { id: 'basic-shoes', type: 'shoes', brand: 'basic', name: 'Giày thể thao', price: 0, stats: {}, specs: { weight: '~360 g', cushion: 'Đệm EVA', sole: 'Cao su gum' }, look: { color: '#F4F6F8', accent: '#C8102E' } },
   { id: 'basic-shorts', type: 'shorts', brand: 'basic', name: 'Quần đùi đen', price: 0, stats: {}, specs: { fabric: 'Polyester', fit: 'Regular' }, look: { color: '#141B26', accent: '#374151' } },
+
+  // 6 distinct starter club shirts (new players get 2 contrasting shirts assigned randomly to avoid color clashes)
+  { id: 'basic-shirt', type: 'shirt', brand: 'basic', name: 'Áo CLB Trắng Hỏa Long', price: 0, starterPool: true, tone: 'light', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#F8FAFC', accent: '#C8102E', accent2: '#F59E0B', pattern: 'hoa-long', collar: 'crew' } },
+  { id: 'starter-shirt-navy', type: 'shirt', brand: 'basic', name: 'Áo CLB Xanh Navy', price: 0, starterPool: true, tone: 'dark', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#14357A', accent: '#38BDF8', accent2: '#FACC15', pattern: 'dragon', collar: 'crew' } },
+  { id: 'starter-shirt-crimson', type: 'shirt', brand: 'basic', name: 'Áo CLB Đỏ Rồng Vàng', price: 0, starterPool: true, tone: 'red', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#C8102E', accent: '#FACC15', accent2: '#F97316', pattern: 'dragon', collar: 'crew' } },
+  { id: 'starter-shirt-emerald', type: 'shirt', brand: 'basic', name: 'Áo CLB Xanh Lục Bảo', price: 0, starterPool: true, tone: 'green', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#0F766E', accent: '#34D399', accent2: '#F8FAFC', pattern: 'dragon', collar: 'crew' } },
+  { id: 'starter-shirt-obsidian', type: 'shirt', brand: 'basic', name: 'Áo CLB Đen Vàng Kim', price: 0, starterPool: true, tone: 'dark', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#16181F', accent: '#F59E0B', accent2: '#FDE047', pattern: 'dragon', collar: 'crew' } },
+  { id: 'starter-shirt-sky', type: 'shirt', brand: 'basic', name: 'Áo CLB Xanh Thiên Thanh', price: 0, starterPool: true, tone: 'blue', stats: {}, specs: { fabric: 'Cool Dry', fit: 'Athletic' }, look: { color: '#2563EB', accent: '#BAE6FD', accent2: '#FFFFFF', pattern: 'dragon', collar: 'crew' } },
 
   // ---- rackets
   // Yonex
@@ -86,18 +93,26 @@ const CATALOG = [
   { id: 'yonex-tour-shirt', type: 'shirt', brand: 'yonex', name: 'Áo thi đấu Yonex Tour', price: 250, stats: { endurance: 3 }, specs: { fabric: 'Very Cool Dry', fit: 'Athletic' }, look: { color: '#123C7C', accent: '#38BDF8', accent2: '#F8FAFC', pattern: 'diagonal', collar: 'crew' } },
   { id: 'yonex-lime-shirt', type: 'shirt', brand: 'yonex', name: 'Áo Yonex Volt Lime', price: 200, stats: { endurance: 2 }, specs: { fabric: 'Very Cool Dry', fit: 'Regular' }, look: { color: '#84CC16', accent: '#0F172A', accent2: '#ECFCCB', pattern: 'chevron', collar: 'vneck' } },
 
-  // Li-Ning — Signature Mythical Beast Collection + Tour Kits
+  // Li-Ning — Signature Mythical Beast & Modern Edition + Tour Kits
   { id: 'lining-xich-long', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Xích Long', price: 420, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#C8102E', accent: '#FACC15', accent2: '#F97316', pattern: 'xich-long', collar: 'crew', kit: 'xich-long', shortsColor: '#141418', shoeColor: '#B91C1C', shoeAccent: '#FACC15' } },
   { id: 'lining-bach-ho', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Bạch Hổ', price: 400, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#F8FAFC', accent: '#1D4ED8', accent2: '#60A5FA', pattern: 'bach-ho', collar: 'vneck', kit: 'bach-ho', shortsColor: '#1E3A8A', shoeColor: '#2563EB', shoeAccent: '#F8FAFC' } },
   { id: 'lining-hoa-phuong', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Hỏa Phượng', price: 430, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#141418', accent: '#EA580C', accent2: '#FACC15', pattern: 'hoa-phuong', collar: 'vneck', kit: 'hoa-phuong', shortsColor: '#141418', shoeColor: '#18181B', shoeAccent: '#EA580C' } },
   { id: 'lining-hac-long', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Hắc Long', price: 440, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#0F2019', accent: '#A3E635', accent2: '#22C55E', pattern: 'hac-long', collar: 'crew', kit: 'hac-long', shortsColor: '#102019', shoeColor: '#15231D', shoeAccent: '#A3E635' } },
+  { id: 'lining-thuy-mac', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Thủy Mặc', price: 410, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#F8FAFC', accent: '#1E293B', accent2: '#DC2626', pattern: 'ink-wash', collar: 'crew', shortsColor: '#1F2937' } },
+  { id: 'lining-cyber-pulse', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Cyber Pulse', price: 430, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#1E1B4B', accent: '#D946EF', accent2: '#22D3EE', pattern: 'cyber-pulse', collar: 'vneck', shortsColor: '#1E1B4B' } },
+  { id: 'lining-jade-horizon', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Jade Horizon', price: 420, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#166534', accent: '#D4AF37', accent2: '#F8FAFC', pattern: 'jade-horizon', collar: 'polo', shortsColor: '#14532D' } },
+  { id: 'lining-aero-frost', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Aero Frost', price: 400, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze Pro', fit: 'Athletic' }, look: { color: '#EFF6FF', accent: '#60A5FA', accent2: '#1D4ED8', pattern: 'aero-frost', collar: 'crew', shortsColor: '#E0F2FE' } },
   { id: 'lining-dragon-black', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Dragon Black', price: 340, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze', fit: 'Athletic' }, look: { color: '#141418', accent: '#E60012', accent2: '#F59E0B', pattern: 'lightning', collar: 'vneck' } },
   { id: 'lining-royal-gold', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Imperial Blue', price: 320, stats: { endurance: 4 }, specs: { fabric: 'AT DRY Freeze', fit: 'Athletic' }, look: { color: '#1E3A8A', accent: '#FBBF24', accent2: '#60A5FA', pattern: 'geo', collar: 'vneck' } },
   { id: 'lining-white-crimson', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Tour White', price: 300, stats: { endurance: 3 }, specs: { fabric: 'AT DRY', fit: 'Athletic' }, look: { color: '#F8FAFC', accent: '#E60012', accent2: '#1E293B', pattern: 'chevron', collar: 'polo' } },
   { id: 'lining-jade-pro', type: 'shirt', brand: 'lining', name: 'Áo Li-Ning Jade Breeze', price: 280, stats: { endurance: 3 }, specs: { fabric: 'AT DRY', fit: 'Athletic' }, look: { color: '#0F766E', accent: '#99F6E4', accent2: '#F8FAFC', pattern: 'diagonal', collar: 'crew' } },
   { id: 'lining-team-shirt', type: 'shirt', brand: 'lining', name: 'Áo đội tuyển Li-Ning', price: 250, stats: { endurance: 3 }, specs: { fabric: 'AT DRY', fit: 'Athletic' }, look: { color: '#C8102E', accent: '#FCD34D', accent2: '#7F1D1D', pattern: 'wave', collar: 'vneck' } },
 
-  // Victor
+  // Victor — Pro Series + Tour Kits
+  { id: 'victor-thunderbolt', type: 'shirt', brand: 'victor', name: 'Áo Victor Thunderbolt (Lôi Điện)', price: 440, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry Pro', fit: 'Athletic' }, look: { color: '#12121F', accent: '#8B5CF6', accent2: '#38BDF8', pattern: 'thunderbolt', collar: 'vneck', shortsColor: '#12121F' } },
+  { id: 'victor-aura-prism', type: 'shirt', brand: 'victor', name: 'Áo Victor Aura Prism (Lăng Kính)', price: 420, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry Pro', fit: 'Athletic' }, look: { color: '#F8FAFC', accent: '#2DD4BF', accent2: '#FB7185', pattern: 'prism', collar: 'crew', shortsColor: '#0F766E' } },
+  { id: 'victor-carbon-kinetic', type: 'shirt', brand: 'victor', name: 'Áo Victor Carbon Kinetic (Tốc Độ)', price: 430, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry Pro', fit: 'Athletic' }, look: { color: '#1F2428', accent: '#A3E635', accent2: '#94A3B8', pattern: 'kinetic', collar: 'polo', shortsColor: '#18181B' } },
+  { id: 'victor-solar-wave', type: 'shirt', brand: 'victor', name: 'Áo Victor Solar Wave (Sóng Nhiệt)', price: 420, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry Pro', fit: 'Athletic' }, look: { color: '#F97316', accent: '#1E3A8A', accent2: '#FDE047', pattern: 'solar-wave', collar: 'crew', shortsColor: '#1E3A8A' } },
   { id: 'victor-tty-white', type: 'shirt', brand: 'victor', name: 'Áo Victor TTY Gold Edition', price: 350, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry', fit: 'Athletic' }, look: { color: '#FFFFFF', accent: '#D97706', accent2: '#0A2A6B', pattern: 'geo', collar: 'vneck' } },
   { id: 'victor-stealth-purple', type: 'shirt', brand: 'victor', name: 'Áo Victor Ryuga Shadow', price: 320, stats: { endurance: 4 }, specs: { fabric: 'Perfect Dry', fit: 'Athletic' }, look: { color: '#1E1B4B', accent: '#C084FC', accent2: '#F43F5E', pattern: 'lightning', collar: 'polo' } },
   { id: 'victor-denmark-red', type: 'shirt', brand: 'victor', name: 'Áo Victor Denmark Open', price: 300, stats: { endurance: 3 }, specs: { fabric: 'Dry Tech', fit: 'Athletic' }, look: { color: '#991B1B', accent: '#F8FAFC', accent2: '#1D4ED8', pattern: 'diagonal', collar: 'crew' } },
@@ -120,7 +135,8 @@ const CATALOG = [
 
 const BY_ID = new Map(CATALOG.map((it) => [it.id, it]));
 const SLOTS = ['racket', 'shoes', 'shirt', 'shorts'];
-const STARTER = { racket: 'basic-racket', shoes: 'basic-shoes', shirt: 'basic-shirt', shorts: 'basic-shorts' };
+const STARTER_SHIRTS = CATALOG.filter((it) => it.starterPool).map((it) => it.id);
+const STARTER = { racket: 'basic-racket', shoes: 'basic-shoes', shirt: 'basic-shirt', shirtAlt: 'starter-shirt-navy', shorts: 'basic-shorts' };
 const CAPS = { power: 4, control: 4, speed: 5, endurance: 18 };
 
 // Coins
@@ -131,12 +147,88 @@ const ONLINE_COINS = { ranked: 300, friendly: 150 }; // per win
 const ONLINE_COINS_DAILY_CAP = 2000;
 const START_COINS = 300;
 
-// Equipped item ids (missing slots fall back to the starter kit).
+function hexToRgb(hex) {
+  let h = String(hex || '#FFFFFF').replace('#', '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return [255, 255, 255];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// Perceptual color distance between two shirts (0 = identical, ~441 = max black-vs-white)
+function shirtDistance(idA, idB) {
+  if (!idA || !idB) return 400;
+  if (idA === idB) return 0;
+  const a = BY_ID.get(idA);
+  const b = BY_ID.get(idB);
+  const [r1, g1, b1] = hexToRgb(a?.look?.color);
+  const [r2, g2, b2] = hexToRgb(b?.look?.color);
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) * 0.55;
+}
+
+const SHIRT_CLASH_THRESHOLD = 130;
+
+// Pick 2 contrasting random starter shirts for a brand-new player
+function randomStarterShirts() {
+  const pool = [...STARTER_SHIRTS];
+  const primary = pool[Math.floor(Math.random() * pool.length)] || 'basic-shirt';
+  const contrasting = pool.filter((id) => id !== primary && shirtDistance(primary, id) >= SHIRT_CLASH_THRESHOLD);
+  const altPool = contrasting.length ? contrasting : pool.filter((id) => id !== primary);
+  const secondary = altPool[Math.floor(Math.random() * altPool.length)] || 'starter-shirt-navy';
+  return { shirt: primary, shirtAlt: secondary };
+}
+
+function contrastingShirtFor(shirtId, candidates = STARTER_SHIRTS) {
+  let best = null;
+  let bestDist = -1;
+  for (const id of candidates) {
+    if (!BY_ID.has(id) || id === shirtId) continue;
+    const d = shirtDistance(shirtId, id);
+    if (d > bestDist) {
+      bestDist = d;
+      best = id;
+    }
+  }
+  return best || (shirtId === 'basic-shirt' ? 'starter-shirt-navy' : 'basic-shirt');
+}
+
+// Equipped item ids (missing slots fall back to the starter kit, always ensuring 2 contrasting shirts).
 function equippedOf(prof) {
   const eq = (prof && prof.equipped) || {};
   const out = {};
   for (const slot of SLOTS) out[slot] = BY_ID.has(eq[slot]) ? eq[slot] : STARTER[slot];
+  if (BY_ID.has(eq.shirtAlt) && eq.shirtAlt !== out.shirt) {
+    out.shirtAlt = eq.shirtAlt;
+  } else {
+    out.shirtAlt = contrastingShirtFor(out.shirt, STARTER_SHIRTS);
+  }
   return out;
+}
+
+// Home player keeps their chosen shirt; Away player switches to their 2nd shirt (or a contrasting shirt)
+// whenever their shirt color clashes with Home's shirt!
+function resolveMatchKits(homeGear, awayGear, awayOwned = []) {
+  const home = { ...(homeGear || STARTER) };
+  const away = { ...(awayGear || STARTER) };
+  if (shirtDistance(home.shirt, away.shirt) >= SHIRT_CLASH_THRESHOLD) {
+    return { home, away, awaySwapped: false };
+  }
+  // 1) Prefer Away player's designated 2nd shirt (shirtAlt) if it doesn't clash
+  if (away.shirtAlt && BY_ID.has(away.shirtAlt) && shirtDistance(home.shirt, away.shirtAlt) >= SHIRT_CLASH_THRESHOLD) {
+    return { home, away: { ...away, shirt: away.shirtAlt }, awaySwapped: true };
+  }
+  // 2) Otherwise pick the most contrasting shirt Away already owns
+  const ownedShirts = (awayOwned || []).filter((id) => BY_ID.get(id)?.type === 'shirt' && id !== away.shirt);
+  const bestOwned = contrastingShirtFor(home.shirt, ownedShirts);
+  if (bestOwned && shirtDistance(home.shirt, bestOwned) >= SHIRT_CLASH_THRESHOLD) {
+    return { home, away: { ...away, shirt: bestOwned }, awaySwapped: true };
+  }
+  // 3) Fallback to most contrasting starter shirt
+  const fallback = contrastingShirtFor(home.shirt, STARTER_SHIRTS);
+  return { home, away: { ...away, shirt: fallback }, awaySwapped: true };
 }
 
 // Summed, capped stat bonuses of an equipped set.
@@ -155,6 +247,7 @@ module.exports = {
   BY_ID,
   SLOTS,
   STARTER,
+  STARTER_SHIRTS,
   CAPS,
   REVIVE_PRICE,
   BOT_COINS,
@@ -162,6 +255,10 @@ module.exports = {
   ONLINE_COINS,
   ONLINE_COINS_DAILY_CAP,
   START_COINS,
+  shirtDistance,
+  randomStarterShirts,
+  contrastingShirtFor,
   equippedOf,
+  resolveMatchKits,
   combine,
 };
