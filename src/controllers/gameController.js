@@ -111,6 +111,13 @@ const gameController = {
       if (!existing) {
         const ip = req.ip || 'x';
         const now = Date.now();
+        if (signups.size > 500) {
+          for (const [k, ts] of signups) {
+            const fresh = ts.filter((t) => now - t < SIGNUP_WINDOW_MS);
+            if (fresh.length) signups.set(k, fresh);
+            else signups.delete(k);
+          }
+        }
         const hits = (signups.get(ip) || []).filter((t) => now - t < SIGNUP_WINDOW_MS);
         if (hits.length >= SIGNUP_LIMIT) return res.status(429).json({ message: 'Thử lại sau ít phút nhé' });
         hits.push(now);
@@ -268,7 +275,7 @@ const gameController = {
           prof.botPointsToday = 0;
         }
         const tooFast = prof.lastBotAt && Date.now() - prof.lastBotAt.getTime() < MIN_BOT_MATCH_MS;
-        gained = tooFast ? 0 : Math.min(BOT_POINTS[level - 1], BOT_DAILY_CAP - prof.botPointsToday);
+        gained = tooFast ? 0 : Math.max(0, Math.min(BOT_POINTS[level - 1], BOT_DAILY_CAP - prof.botPointsToday));
         capped = gained < BOT_POINTS[level - 1];
         if (gained > 0) {
           prof.botPointsToday += gained;
@@ -287,7 +294,8 @@ const gameController = {
         prof.botCoinsToday += coinsGained;
         prof.coins += coinsGained;
       }
-      prof.lastBotAt = new Date();
+      // Only stamp lastBotAt on wins so a quick loss doesn't block rewards on the next legitimate win.
+      if (won) prof.lastBotAt = new Date();
       prof.maxSmash = Math.max(prof.maxSmash, stats.maxSmash);
       prof.longestRally = Math.max(prof.longestRally, longestRally);
       prof.lastPlayedAt = new Date();

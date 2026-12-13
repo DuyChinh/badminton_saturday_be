@@ -63,9 +63,33 @@ const MemberSchema = new mongoose.Schema({
   },
   lastSpinDate: {
     type: Date
+  },
+  luckySpinLockUntil: {
+    type: Date,
+    default: null
+  },
+  luckyDraw: {
+    type: {
+      originalAmountDue: { type: Number, default: null },
+      totalDiscount: { type: Number, default: 0 },
+      discountedTo: { type: Number, default: null },
+      lastPrizeId: { type: String, default: null },
+      lastDiscount: { type: Number, default: 0 },
+      historyIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+      gameType: { type: String, default: null },
+      cancelled: { type: Boolean, default: false },
+      weekKey: { type: String, default: '' }
+    },
+    default: null
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  toJSON: {
+    transform: (_doc, ret) => {
+      delete ret.password;
+      return ret;
+    }
+  }
 });
 
 module.exports = mongoose.model('Member', MemberSchema);

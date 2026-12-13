@@ -9,7 +9,7 @@ const memberController = {
    */
   getAll: async (req, res) => {
     try {
-      const members = await Member.find().sort({ name: 1 });
+      const members = await Member.find().select('-password').sort({ name: 1 });
       res.status(200).json({ success: true, data: members });
     } catch (error) {
       console.error('Get members error:', error);
@@ -23,7 +23,7 @@ const memberController = {
    */
   getById: async (req, res) => {
     try {
-      const member = await Member.findById(req.params.id);
+      const member = await Member.findById(req.params.id).select('-password');
       if (!member) {
         return res.status(404).json({ message: 'Không tìm thấy thành viên' });
       }
@@ -124,14 +124,14 @@ const memberController = {
         return res.status(403).json({ message: 'Bạn không có quyền chỉnh sửa thông tin của thành viên này' });
       }
 
-      if (!isAdmin && (amountDue !== undefined || paymentStatus !== undefined || weekLabel !== undefined)) {
-        return res.status(403).json({ message: 'Chỉ Admin mới có quyền cập nhật thông tin tài chính' });
+      if (!isAdmin && (amountDue !== undefined || paymentStatus !== undefined || weekLabel !== undefined || memberCode !== undefined || username !== undefined)) {
+        return res.status(403).json({ message: 'Chỉ Admin mới có quyền cập nhật thông tin tài chính hoặc mã/tài khoản thành viên' });
       }
 
-      // Update name and regenerate memberCode if name changed
+      // Update name and regenerate memberCode if name changed (Admin only)
       if (name && name.trim()) {
         member.name = name.trim();
-        if (!memberCode) {
+        if (isAdmin && !memberCode) {
           const newCode = generateMemberCode(name);
           // Check if the new code conflicts with another member
           const existing = await Member.findOne({ memberCode: newCode, _id: { $ne: member._id } });
@@ -141,7 +141,7 @@ const memberController = {
         }
       }
 
-      if (memberCode) {
+      if (isAdmin && memberCode) {
         const code = memberCode.toUpperCase().replace(/\s/g, '');
         const existing = await Member.findOne({ memberCode: code, _id: { $ne: member._id } });
         if (existing) {
@@ -152,11 +152,19 @@ const memberController = {
 
       // Update amountDue - KEY LOGIC: if amountDue > 0, set status to unpaid
       if (amountDue !== undefined) {
-        member.amountDue = Number(amountDue);
-        if (Number(amountDue) > 0) {
+        const numericAmount = Number(amountDue);
+        if (!Number.isFinite(numericAmount) || numericAmount < 0) {
+          return res.status(400).json({ message: 'Số tiền không hợp lệ' });
+        }
+        if (numericAmount !== member.amountDue) {
+          member.luckyDraw = null;
+        }
+        member.amountDue = numericAmount;
+        if (numericAmount > 0) {
           member.paymentStatus = 'unpaid';
-        } else if (Number(amountDue) === 0) {
+        } else if (numericAmount === 0) {
           member.paymentStatus = 'paid';
+          member.luckyDraw = null;
         }
       }
 
@@ -229,11 +237,16 @@ const memberController = {
       }
 
       let updateOp;
+      const numericBulk = Number(amountDue);
+      if (!Number.isFinite(numericBulk) || numericBulk < 0) {
+        return res.status(400).json({ message: 'Số tiền không hợp lệ' });
+      }
       if (isAdd) {
         updateOp = [
           {
             $set: {
-              amountDue: { $add: ["$amountDue", Number(amountDue)] },
+              amountDue: { $add: ["$amountDue", numericBulk] },
+              luckyDraw: null,
               ...(weekLabel ? { weekLabel: weekLabel } : {})
             }
           },
@@ -247,8 +260,9 @@ const memberController = {
         ];
       } else {
         updateOp = {
-          amountDue: Number(amountDue),
-          paymentStatus: Number(amountDue) > 0 ? 'unpaid' : 'paid'
+          amountDue: numericBulk,
+          paymentStatus: numericBulk > 0 ? 'unpaid' : 'paid',
+          luckyDraw: null
         };
         if (weekLabel) {
           updateOp.weekLabel = weekLabel;
@@ -304,6 +318,7 @@ const memberController = {
 
       member.spinCount = 0;
       member.lastSpinDate = null;
+      member.luckyDraw = null;
       await member.save();
 
       res.status(200).json({ success: true, data: member, message: 'Đã reset lượt quay thành công' });

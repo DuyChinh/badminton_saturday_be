@@ -36,10 +36,12 @@ const MIN_REMAINING = 1000;
 /** The half-price slice is only in play on small bills. */
 const HALF_MAX_AMOUNT = 40000;
 
+/** Bills above this threshold cannot spin. */
+const MAX_SPIN_AMOUNT = 150000;
+
 const isEligible = (prize, amountDue) => prize.id !== 'half' || amountDue <= HALF_MAX_AMOUNT;
 
-/** memberId -> { originalAmountDue, discountedTo, prizeId, discount } */
-const activeDraws = new Map();
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Odds for one particular bill. A prize the bill is not eligible for drops to
@@ -113,17 +115,28 @@ const publicPrizes = (amountDue) =>
     eligible
   }));
 
+// ISO-week Monday key in Vietnam timezone (Asia/Ho_Chi_Minh), so spins reset at 00:00 Monday VN time.
+const getVietnamWeekKey = (date = new Date()) => {
+  const vnDateStr = new Date(date).toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+  const [y, m, d] = vnDateStr.split('-').map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() - (day - 1));
+  return utc.toISOString().slice(0, 10);
+};
+
 const isSameWeek = (date1, date2) => {
   if (!date1 || !date2) return false;
-  const d1 = new Date(date1);
-  const d2 = new Date(date2);
-  const getMonday = (d) => {
-    const day = d.getDay() || 7;
-    if (day !== 1) d.setHours(-24 * (day - 1));
-    d.setHours(0,0,0,0);
-    return d.getTime();
-  };
-  return getMonday(d1) === getMonday(d2);
+  return getVietnamWeekKey(date1) === getVietnamWeekKey(date2);
+};
+
+const getValidLuckyDraw = (member, currentWeekKey) => {
+  const draw = member?.luckyDraw;
+  if (!draw || draw.weekKey !== currentWeekKey) return null;
+  if (draw.cancelled) {
+    return draw.originalAmountDue === member.amountDue ? draw : null;
+  }
+  return draw.discountedTo === member.amountDue ? draw : null;
 };
 
 const GAME_LIST = ['wheel', 'cards', 'boxes'];
@@ -209,16 +222,14 @@ const paymentController = {
         return res.status(400).json({ message: 'Thành viên này đã thanh toán' });
       }
 
-      const draw = activeDraws.get(String(member._id));
-      const baseAmount = draw?.originalAmountDue || member.amountDue;
+      const now = new Date();
+      const currentWeekKey = getVietnamWeekKey(now);
+      const draw = getValidLuckyDraw(member, currentWeekKey);
       const gameData = await resolveActiveGame();
 
-      const now = new Date();
-      if (!member.lastSpinDate || !isSameWeek(member.lastSpinDate, now)) {
-        member.spinCount = 0;
-      }
+      const sameWeek = member.lastSpinDate && isSameWeek(member.lastSpinDate, now);
       const maxSpins = member.customSpinsPerWeek || gameData.spinsPerWeek || 1;
-      const spinCount = member.spinCount || 0;
+      const spinCount = sameWeek ? (member.spinCount || 0) : 0;
       const remainingSpins = Math.max(0, maxSpins - spinCount);
 
       res.status(200).json({
@@ -239,13 +250,18 @@ const paymentController = {
             maxSpins,
             spinCount,
             remainingSpins,
-            prizes: publicPrizes(baseAmount),
+            prizes: publicPrizes(member.amountDue),
             halfMaxAmount: HALF_MAX_AMOUNT,
             spun: Boolean(spinCount >= maxSpins),
             cancelled: Boolean(draw && draw.cancelled),
             result:
               draw && !draw.cancelled
-                ? { prizeId: draw.prizeId, discount: draw.discount, originalAmountDue: draw.originalAmountDue }
+                ? {
+                    prizeId: draw.lastPrizeId,
+                    discount: draw.totalDiscount,
+                    lastDiscount: draw.lastDiscount,
+                    originalAmountDue: draw.originalAmountDue
+                  }
                 : null
           }
         }
@@ -258,7 +274,7 @@ const paymentController = {
 
   /**
    * POST /api/payments/lucky-spin/:memberId
-   * Public - Quay vòng may mắn (chế độ test: mở quay vô hạn lượt).
+   * Public - Quay vòng may mắn (cộng dồn giảm giá trên số tiền hiện tại, có atomic lock chống quay đúp).
    */
   luckySpin: async (req, res) => {
     try {
@@ -270,17 +286,26 @@ const paymentController = {
         return res.status(400).json({ message: 'Thành viên này đã thanh toán' });
       }
 
-      const key = String(member._id);
-
       const now = new Date();
-      if (!member.lastSpinDate || !isSameWeek(member.lastSpinDate, now)) {
-        member.spinCount = 0;
-      }
-
+      const currentWeekKey = getVietnamWeekKey(now);
+      const sameWeek = member.lastSpinDate && isSameWeek(member.lastSpinDate, now);
       const gameData = await resolveActiveGame();
       const maxSpins = member.customSpinsPerWeek || gameData.spinsPerWeek || 1;
 
-      if (member.spinCount >= maxSpins) {
+      const existingValid = getValidLuckyDraw(member, currentWeekKey);
+      const activeExisting = existingValid && !existingValid.cancelled ? existingValid : null;
+      const checkAmount = activeExisting ? activeExisting.originalAmountDue : member.amountDue;
+
+      if (checkAmount > MAX_SPIN_AMOUNT || member.amountDue > MAX_SPIN_AMOUNT) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            amountTooHigh: true
+          }
+        });
+      }
+
+      if (sameWeek && (member.spinCount || 0) >= maxSpins) {
         return res.status(200).json({
           success: true,
           data: {
@@ -291,75 +316,170 @@ const paymentController = {
         });
       }
 
-      member.spinCount += 1;
-      member.lastSpinDate = now;
+      // Atomic turn reservation + short-TTL lock so parallel requests cannot race even when maxSpins >= 2
+      const lockUntil = new Date(now.getTime() + 15000);
+      const unlockedFilter = {
+        $or: [
+          { luckySpinLockUntil: null },
+          { luckySpinLockUntil: { $exists: false } },
+          { luckySpinLockUntil: { $lt: now } }
+        ]
+      };
+      let claimed;
+      if (!sameWeek) {
+        claimed = await Member.findOneAndUpdate(
+          {
+            _id: member._id,
+            paymentStatus: { $ne: 'paid' },
+            amountDue: { $gt: 0, $lte: MAX_SPIN_AMOUNT },
+            lastSpinDate: member.lastSpinDate || null,
+            ...unlockedFilter
+          },
+          {
+            $set: {
+              spinCount: 1,
+              lastSpinDate: now,
+              luckyDraw: null,
+              luckySpinLockUntil: lockUntil
+            }
+          },
+          { new: true }
+        );
+      } else {
+        claimed = await Member.findOneAndUpdate(
+          {
+            _id: member._id,
+            paymentStatus: { $ne: 'paid' },
+            amountDue: { $gt: 0, $lte: MAX_SPIN_AMOUNT },
+            spinCount: { $lt: maxSpins },
+            ...unlockedFilter
+          },
+          {
+            $inc: { spinCount: 1 },
+            $set: { lastSpinDate: now, luckySpinLockUntil: lockUntil }
+          },
+          { new: true }
+        );
+      }
 
-      // Giữ nguyên số tiền gốc (originalAmountDue) để tính toán giải thưởng mới mỗi lần quay
-      const existing = activeDraws.get(key);
-      const originalAmountDue = existing?.originalAmountDue || member.amountDue;
+      if (!claimed) {
+        const fresh = await Member.findById(req.params.memberId);
+        if (!fresh || fresh.paymentStatus === 'paid' || fresh.amountDue <= 0) {
+          return res.status(400).json({ message: 'Thành viên này đã thanh toán' });
+        }
+        if (fresh.amountDue > MAX_SPIN_AMOUNT) {
+          return res.status(200).json({ success: true, data: { amountTooHigh: true } });
+        }
+        if (fresh.lastSpinDate && isSameWeek(fresh.lastSpinDate, now) && (fresh.spinCount || 0) >= maxSpins) {
+          return res.status(200).json({
+            success: true,
+            data: { outOfTurns: true, maxSpins, spinCount: fresh.spinCount }
+          });
+        }
+        return res.status(409).json({ message: 'Đang xử lý lượt quay, vui lòng thử lại' });
+      }
 
-      if (originalAmountDue > 150000) {
-        // Rollback spin count if they can't actually spin
-        member.spinCount -= 1;
+      let history = null;
+      try {
+        const chosenGame = req.body?.gameType && ['wheel', 'cards', 'boxes'].includes(req.body.gameType)
+          ? req.body.gameType
+          : gameData.activeGame;
+
+        const validDraw = getValidLuckyDraw(claimed, currentWeekKey);
+        const activeDraw = validDraw && !validDraw.cancelled ? validDraw : null;
+        const currentAmount = claimed.amountDue;
+        const originalAmountDue = activeDraw ? activeDraw.originalAmountDue : currentAmount;
+
+        const prize = drawPrize(currentAmount);
+        // discountFor already clamps to [0, max(0, currentAmount - MIN_REMAINING)], so bills < MIN_REMAINING never increase
+        const rawDiscount = discountFor(prize, currentAmount);
+        const newAmountDue = currentAmount - rawDiscount;
+        const actualDiscount = Math.max(0, currentAmount - newAmountDue);
+        const totalDiscount = (activeDraw ? activeDraw.totalDiscount : 0) + actualDiscount;
+
+        history = await SpinHistory.create({
+          memberId: claimed._id,
+          memberName: claimed.name,
+          memberCode: claimed.memberCode,
+          prizeId: prize.id,
+          prizeLabel: prize.label,
+          discount: actualDiscount,
+          gameType: chosenGame
+        });
+
+        const prevHistoryIds = activeDraw && Array.isArray(activeDraw.historyIds) ? activeDraw.historyIds : [];
+        const nextHistoryIds = actualDiscount > 0 ? [...prevHistoryIds, history._id] : prevHistoryIds;
+
+        const updateOp = {
+          $set: {
+            amountDue: newAmountDue,
+            luckySpinLockUntil: null,
+            luckyDraw: {
+              originalAmountDue,
+              totalDiscount,
+              discountedTo: newAmountDue,
+              lastPrizeId: prize.id,
+              lastDiscount: actualDiscount,
+              historyIds: nextHistoryIds,
+              gameType: chosenGame,
+              cancelled: false,
+              weekKey: currentWeekKey
+            }
+          },
+          ...(prize.kind === 'turn' ? { $inc: { spinCount: -1 } } : {})
+        };
+
+        // Optimistic guard: only apply if amountDue & paymentStatus were not concurrently changed by SePay/Admin
+        const updated = await Member.findOneAndUpdate(
+          {
+            _id: claimed._id,
+            paymentStatus: { $ne: 'paid' },
+            amountDue: currentAmount
+          },
+          updateOp,
+          { new: true }
+        );
+
+        if (!updated) {
+          if (history?._id) {
+            await SpinHistory.findByIdAndDelete(history._id).catch(() => {});
+          }
+          await Member.findByIdAndUpdate(claimed._id, {
+            $set: { luckySpinLockUntil: null },
+            $inc: { spinCount: -1 }
+          }).catch(() => {});
+          return res.status(409).json({ message: 'Hóa đơn vừa được cập nhật, vui lòng tải lại trang và thử lại' });
+        }
+
+        const safeSpinCount = Math.max(0, updated.spinCount || 0);
         return res.status(200).json({
           success: true,
           data: {
-            amountTooHigh: true
+            prizeId: prize.id,
+            prizeLabel: prize.label,
+            prizeKind: prize.kind,
+            discount: actualDiscount,
+            totalDiscount,
+            originalAmountDue,
+            gameType: chosenGame,
+            maxSpins,
+            spinCount: safeSpinCount,
+            remainingSpins: Math.max(0, maxSpins - safeSpinCount),
+            prizes: publicPrizes(updated.amountDue),
+            member: { id: updated._id, amountDue: updated.amountDue },
+            payment: buildPayment(updated)
           }
         });
-      }
-
-      const chosenGame = req.body?.gameType && ['wheel', 'cards', 'boxes'].includes(req.body.gameType)
-        ? req.body.gameType
-        : gameData.activeGame;
-
-      const prize = drawPrize(originalAmountDue);
-      const discount = discountFor(prize, originalAmountDue);
-
-      if (prize.kind === 'turn') {
-        // Tặng thêm 1 lượt chơi: hoàn lại 1 lượt quay cho thành viên
-        member.spinCount = Math.max(0, member.spinCount - 1);
-      }
-
-      member.amountDue = Math.max(MIN_REMAINING, originalAmountDue - discount);
-      await member.save();
-
-      const history = await SpinHistory.create({
-        memberId: member._id,
-        memberName: member.name,
-        memberCode: member.memberCode,
-        prizeId: prize.id,
-        prizeLabel: prize.label,
-        discount,
-        gameType: chosenGame
-      });
-
-      activeDraws.set(key, {
-        prizeId: prize.id,
-        discount,
-        originalAmountDue,
-        discountedTo: member.amountDue,
-        cancelled: false,
-        historyId: history._id,
-        gameType: chosenGame
-      });
-
-      return res.status(200).json({
-        success: true,
-        data: {
-          prizeId: prize.id,
-          prizeLabel: prize.label,
-          prizeKind: prize.kind,
-          discount,
-          originalAmountDue,
-          gameType: chosenGame,
-          maxSpins,
-          spinCount: member.spinCount,
-          remainingSpins: Math.max(0, maxSpins - member.spinCount),
-          member: { id: member._id, amountDue: member.amountDue },
-          payment: buildPayment(member)
+      } catch (innerErr) {
+        if (history?._id) {
+          await SpinHistory.findByIdAndDelete(history._id).catch(() => {});
         }
-      });
+        await Member.findByIdAndUpdate(claimed._id, {
+          $set: { luckySpinLockUntil: null },
+          $inc: { spinCount: -1 }
+        }).catch(() => {});
+        throw innerErr;
+      }
     } catch (error) {
       console.error('Lucky spin error:', error);
       res.status(500).json({ message: 'Lỗi server' });
@@ -377,8 +497,12 @@ const paymentController = {
         return res.status(404).json({ message: 'Không tìm thấy thành viên' });
       }
 
-      const key = String(member._id);
-      const draw = activeDraws.get(key);
+      if (member.paymentStatus === 'paid' || member.amountDue <= 0) {
+        return res.status(400).json({ message: 'Thành viên này đã thanh toán' });
+      }
+
+      const currentWeekKey = getVietnamWeekKey(new Date());
+      const draw = getValidLuckyDraw(member, currentWeekKey);
       if (!draw) {
         return res.status(400).json({ message: 'Chưa có kết quả quay nào để hoàn lại' });
       }
@@ -387,26 +511,57 @@ const paymentController = {
         return res.status(400).json({ message: 'Kết quả quay đã được hoàn lại rồi' });
       }
 
-      // If an admin edited the amount after the spin, their value wins —
-      // restoring the stale original would silently undo their change.
-      if (draw.discount > 0 && member.amountDue === draw.discountedTo) {
-        member.amountDue = draw.originalAmountDue;
-        await member.save();
+      const restoredAmount =
+        draw.totalDiscount > 0 && member.amountDue === draw.discountedTo && draw.originalAmountDue != null
+          ? draw.originalAmountDue
+          : member.amountDue;
+
+      // Conditional atomic update so concurrent SePay settlement or double-cancel cannot overwrite paid status
+      const updated = await Member.findOneAndUpdate(
+        {
+          _id: member._id,
+          paymentStatus: { $ne: 'paid' },
+          amountDue: draw.discountedTo,
+          'luckyDraw.weekKey': currentWeekKey,
+          'luckyDraw.cancelled': false
+        },
+        {
+          $set: {
+            amountDue: restoredAmount,
+            luckyDraw: {
+              originalAmountDue: restoredAmount,
+              totalDiscount: 0,
+              discountedTo: restoredAmount,
+              lastPrizeId: draw.lastPrizeId,
+              lastDiscount: 0,
+              historyIds: [],
+              gameType: draw.gameType,
+              cancelled: true,
+              weekKey: currentWeekKey
+            }
+          }
+        },
+        { new: true }
+      );
+
+      if (!updated) {
+        return res.status(409).json({ message: 'Hóa đơn hoặc trạng thái quay thưởng vừa thay đổi, vui lòng tải lại trang' });
       }
-      
-      if (draw.historyId) {
-        await SpinHistory.findByIdAndUpdate(draw.historyId, { status: 'cancelled' });
+
+      if (Array.isArray(draw.historyIds) && draw.historyIds.length > 0) {
+        await SpinHistory.updateMany(
+          { _id: { $in: draw.historyIds } },
+          { $set: { status: 'cancelled' } }
+        );
       }
-      
-      // Kept rather than deleted, so the spin stays used up.
-      activeDraws.set(key, { ...draw, cancelled: true });
 
       return res.status(200).json({
         success: true,
         data: {
           cancelled: true,
-          member: { id: member._id, amountDue: member.amountDue },
-          payment: buildPayment(member)
+          prizes: publicPrizes(updated.amountDue),
+          member: { id: updated._id, amountDue: updated.amountDue },
+          payment: buildPayment(updated)
         }
       });
     } catch (error) {
@@ -556,14 +711,13 @@ const paymentController = {
       if (amount >= member.amountDue) {
         member.amountDue = 0;
         member.paymentStatus = 'paid';
+        member.luckyDraw = null;
         await member.save();
-        // The bill is settled, so the spin can no longer be undone and the
-        // member is free to play again next session.
-        activeDraws.delete(String(member._id));
         console.log(`✅ Member ${member.name} (${memberCode}) marked as PAID`);
       } else {
-        // Partial payment - reduce the amount due
+        // Partial payment - reduce the amount due and clear prior luckyDraw so future spins never overwrite paid balance
         member.amountDue = member.amountDue - amount;
+        member.luckyDraw = null;
         await member.save();
         console.log(`⚠️ Partial payment for ${member.name}: paid ${amount}, remaining ${member.amountDue}`);
       }
@@ -610,19 +764,25 @@ const paymentController = {
       }
 
       if (search) {
-        const members = await Member.find({
-          $or: [
-            { name: { $regex: search, $options: 'i' } },
-            { memberCode: { $regex: search, $options: 'i' } }
-          ]
-        }).select('_id');
-        
-        const memberIds = members.map(m => m._id);
-        
-        if (memberIds.length > 0) {
-          query.memberId = { $in: memberIds };
+        const safeSearch = escapeRegex(search);
+        if (req.user && req.user.role === 'user') {
+          // Normal users must stay strictly scoped to their own transactions
+          query.transactionContent = { $regex: safeSearch, $options: 'i' };
         } else {
-          query.transactionContent = { $regex: search, $options: 'i' };
+          const members = await Member.find({
+            $or: [
+              { name: { $regex: safeSearch, $options: 'i' } },
+              { memberCode: { $regex: safeSearch, $options: 'i' } }
+            ]
+          }).select('_id');
+
+          const memberIds = members.map(m => m._id);
+
+          if (memberIds.length > 0) {
+            query.memberId = { $in: memberIds };
+          } else {
+            query.transactionContent = { $regex: safeSearch, $options: 'i' };
+          }
         }
       }
 
@@ -692,9 +852,10 @@ const paymentController = {
       }
 
       if (search) {
+        const safeSearch = escapeRegex(search);
         query.$or = [
-          { memberName: { $regex: search, $options: 'i' } },
-          { memberCode: { $regex: search, $options: 'i' } }
+          { memberName: { $regex: safeSearch, $options: 'i' } },
+          { memberCode: { $regex: safeSearch, $options: 'i' } }
         ];
       }
 

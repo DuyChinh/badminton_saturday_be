@@ -138,10 +138,19 @@ class Match {
     this.revives.set(key, true);
     try {
       const prof = await loadProfile(pl.userId, pl.kind);
+      if (this.phase === 'over' || this.phase === 'rally') {
+        this.revives.delete(key);
+        return reply({ ok: false, message: this.phase === 'over' ? 'Trận đã kết thúc' : 'Chỉ uống được khi cầu đã chết' });
+      }
       const upd = await GameProfile.findOneAndUpdate({ _id: prof._id, coins: { $gte: shop.REVIVE_PRICE } }, { $inc: { coins: -shop.REVIVE_PRICE } }, { new: true });
       if (!upd) {
         this.revives.delete(key);
         return reply({ ok: false, message: `Cần ${shop.REVIVE_PRICE} xu để mua Revive` });
+      }
+      if (this.phase === 'over') {
+        await GameProfile.findByIdAndUpdate(prof._id, { $inc: { coins: shop.REVIVE_PRICE } });
+        this.revives.delete(key);
+        return reply({ ok: false, message: 'Trận đã kết thúc' });
       }
       reply({ ok: true, coins: upd.coins });
       this.emitBoth('match:revive', { from: i });
@@ -353,6 +362,14 @@ class Match {
     this.dcTimers.forEach((t) => t && clearTimeout(t));
     const winner = endedBy === 'forfeit' ? 1 - loserIdx : this.score.winner;
     const [a, b] = this.p;
+    let profiles = null;
+    try {
+      profiles = await Promise.all(this.p.map((pl) => loadProfile(pl.userId, pl.kind)));
+      a.rating = profiles[0].rating;
+      b.rating = profiles[1].rating;
+    } catch {
+      /* fall back to in-memory ratings if DB lookup fails */
+    }
     let deltas = [0, 0];
     if (this.ranked) {
       const d0 = eloDelta(a.rating, b.rating, winner === 0 ? 1 : 0);
@@ -385,34 +402,57 @@ class Match {
     try {
       await Promise.all(
         this.p.map(async (pl, i) => {
-          const prof = await loadProfile(pl.userId, pl.kind);
+          const prof = profiles ? profiles[i] : await loadProfile(pl.userId, pl.kind);
           const won = winner === i;
-          if (this.ranked) {
-            prof.rating += deltas[i];
-            prof.peakRating = Math.max(prof.peakRating, prof.rating);
-            pl.rating = prof.rating;
+          const nextRating = this.ranked ? prof.rating + deltas[i] : prof.rating;
+          if (this.ranked) pl.rating = nextRating;
+
+          let got = 0;
+          const setFields = { lastPlayedAt: new Date() };
+          const incFields = {};
+          const maxFields = {
+            maxSmash: this.stats[i].maxSmash,
+            longestRally: this.longestRally,
+          };
+
+          if (this.ranked && deltas[i] !== 0) {
+            incFields.rating = deltas[i];
+            maxFields.peakRating = nextRating;
           }
+
           if (won && playedEnough) {
-            prof.coinDay();
+            const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+            const isNewDay = prof.coinsDay !== today;
+            const prevOnlineToday = isNewDay ? 0 : (prof.onlineCoinsToday || 0);
             const want = this.ranked ? shop.ONLINE_COINS.ranked : shop.ONLINE_COINS.friendly;
-            const got = Math.max(0, Math.min(want, shop.ONLINE_COINS_DAILY_CAP - prof.onlineCoinsToday));
-            prof.onlineCoinsToday += got;
-            prof.coins += got;
+            got = Math.max(0, Math.min(want, shop.ONLINE_COINS_DAILY_CAP - prevOnlineToday));
             coinsGot[i] = got;
+            if (isNewDay) {
+              setFields.coinsDay = today;
+              setFields.botCoinsToday = 0;
+              setFields.onlineCoinsToday = got;
+            } else if (got > 0) {
+              incFields.onlineCoinsToday = got;
+            }
+            if (got > 0) incFields.coins = got;
           }
+
           if (won) {
-            prof.wins++;
-            prof.streak = Math.max(0, prof.streak) + 1;
-            prof.bestStreak = Math.max(prof.bestStreak, prof.streak);
+            const nextStreak = Math.max(0, prof.streak || 0) + 1;
+            incFields.wins = 1;
+            setFields.streak = nextStreak;
+            maxFields.bestStreak = nextStreak;
           } else {
-            prof.losses++;
-            prof.streak = 0;
+            incFields.losses = 1;
+            setFields.streak = 0;
           }
-          prof.maxSmash = Math.max(prof.maxSmash, this.stats[i].maxSmash);
-          prof.longestRally = Math.max(prof.longestRally, this.longestRally);
-          prof.lastPlayedAt = new Date();
-          await prof.save();
-          this.emit(i, 'match:coins', { gained: coinsGot[i], coins: prof.coins });
+
+          const updateDoc = { $set: setFields, $max: maxFields };
+          if (Object.keys(incFields).length) updateDoc.$inc = incFields;
+
+          // Atomic update so concurrent onRevive coin refunds are never overwritten by a stale prof.save()
+          const updatedProf = await GameProfile.findByIdAndUpdate(prof._id, updateDoc, { new: true });
+          this.emit(i, 'match:coins', { gained: coinsGot[i], coins: updatedProf ? updatedProf.coins : prof.coins + got });
         })
       );
       await GameMatch.create({
@@ -627,12 +667,13 @@ function attachGameServer(httpServer) {
 
     socket.on('room:close', () => closeRoomOf(pl.userId, null));
 
-    // After a member changes their nickname on the page: refresh the name others see.
+    // After a member changes their nickname or finishes a bot match: refresh lobby profile.
     socket.on('me:refresh', async () => {
       try {
         const p2 = await loadProfile(u.id, u.kind);
         pl.name = (u.kind === 'Member' && p2.nickname) || u.name;
         pl.gear = shop.equippedOf(p2);
+        pl.rating = p2.rating;
         broadcastLobby();
       } catch {
         /* keep the old name */
@@ -665,8 +706,9 @@ function attachGameServer(httpServer) {
         from?.socket?.emit('invite:closed', { id: inv.id, reason: 'declined', by: pl.name });
         return;
       }
-      if (!from || !from.connected || from.status === 'match' || pl.status === 'match') {
+      if (!from || !from.connected || !isFree(from) || !isFree(pl)) {
         socket.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
+        from?.socket?.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
         return;
       }
       new Match(from, pl, inv.format, inv.ranked).start();

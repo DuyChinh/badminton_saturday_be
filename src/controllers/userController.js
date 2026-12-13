@@ -4,11 +4,11 @@ const cloudinary = require('cloudinary').v2;
 const Member = require('../models/Member');
 const config = require('../config');
 
-// Config cloudinary
+// Config cloudinary (must come from environment variables, never hardcoded)
 cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || 'dv7w1z8si',
-  api_key: process.env.CLOUDINARY_API_KEY || '983972251958653',
-  api_secret: process.env.CLOUDINARY_API_SECRET || '8xGOEmGimfKV45V3zgs16lSb35c',
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
 const userController = {
