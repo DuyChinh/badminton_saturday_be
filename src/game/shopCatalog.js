@@ -59,12 +59,12 @@ const STARTER = { racket: 'basic-racket', shoes: 'basic-shoes', shirt: 'basic-sh
 const CAPS = { power: 4, control: 4, speed: 5, endurance: 18 };
 
 // Coins
-const REVIVE_PRICE = 40;
-const BOT_COINS = [10, 20, 35, 55, 80]; // per win, by bot level
-const BOT_COINS_DAILY_CAP = 400;
-const ONLINE_COINS = { ranked: 60, friendly: 30 }; // per win
-const ONLINE_COINS_DAILY_CAP = 600;
-const START_COINS = 100;
+const REVIVE_PRICE = 120;
+const BOT_COINS = [60, 120, 200, 300, 450]; // per win, by bot level (~6 mid-level wins buy a racket)
+const BOT_COINS_DAILY_CAP = 1500;
+const ONLINE_COINS = { ranked: 300, friendly: 150 }; // per win
+const ONLINE_COINS_DAILY_CAP = 2000;
+const START_COINS = 300;
 
 // Equipped item ids (missing slots fall back to the starter kit).
 function equippedOf(prof) {

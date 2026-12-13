@@ -19,7 +19,7 @@ const GameProfileSchema = new mongoose.Schema(
     botPointsToday: { type: Number, default: 0 },
     lastBotAt: { type: Date },
     // Coins won in matches, spent in the shop (src/game/shopCatalog.js) and on Revive.
-    coins: { type: Number, default: 100, min: 0 },
+    coins: { type: Number, default: 300, min: 0 },
     coinsDay: { type: String, default: '' },
     botCoinsToday: { type: Number, default: 0 },
     onlineCoinsToday: { type: Number, default: 0 },

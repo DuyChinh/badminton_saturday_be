@@ -156,7 +156,7 @@ const gameController = {
   // GET /api/game/shop  (catalog for everyone; balance and gear when a player is known)
   shop: async (req, res) => {
     try {
-      const out = { success: true, items: shop.CATALOG, caps: shop.CAPS, revivePrice: shop.REVIVE_PRICE };
+      const out = { success: true, items: shop.CATALOG, caps: shop.CAPS, revivePrice: shop.REVIVE_PRICE, botCoins: shop.BOT_COINS, botCoinsCap: shop.BOT_COINS_DAILY_CAP, onlineCoins: shop.ONLINE_COINS };
       if (req.player) {
         const prof = await ensureProfile(req.player);
         Object.assign(out, { coins: prof.coins, owned: ownedOf(prof), equipped: shop.equippedOf(prof) });
