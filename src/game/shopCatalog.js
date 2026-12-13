@@ -140,7 +140,7 @@ const STARTER = { racket: 'basic-racket', shoes: 'basic-shoes', shirt: 'basic-sh
 const CAPS = { power: 4, control: 4, speed: 5, endurance: 18 };
 
 // Coins
-const REVIVE_PRICE = 120;
+const REVIVE_PRICE = 10;
 const BOT_COINS = [60, 120, 200, 300, 450]; // per win, by bot level (~6 mid-level wins buy a racket)
 const BOT_COINS_DAILY_CAP = 1500;
 const ONLINE_COINS = { ranked: 300, friendly: 150 }; // per win
