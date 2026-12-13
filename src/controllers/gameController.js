@@ -108,31 +108,73 @@ const gameController = {
         try {
           existing = await GameGuest.findById(verifyGuestToken(String(old)));
         } catch {
-          /* stale token: register a new guest */
+          /* stale token: register or resume by name */
         }
-      }
-      if (!existing) {
-        const ip = req.ip || 'x';
-        const now = Date.now();
-        if (signups.size > 500) {
-          for (const [k, ts] of signups) {
-            const fresh = ts.filter((t) => now - t < SIGNUP_WINDOW_MS);
-            if (fresh.length) signups.set(k, fresh);
-            else signups.delete(k);
-          }
-        }
-        const hits = (signups.get(ip) || []).filter((t) => now - t < SIGNUP_WINDOW_MS);
-        if (hits.length >= SIGNUP_LIMIT) return res.status(429).json({ message: 'Thử lại sau ít phút nhé' });
-        hits.push(now);
-        signups.set(ip, hits);
       }
 
-      const guest = existing || new GameGuest();
-      guest.name = name;
-      guest.lastSeenAt = new Date();
-      await guest.save();
+      // Case- and accent-insensitive lookup: entering the same guest name from any device/browser
+      // always maps to the single existing GameGuest record instead of creating duplicates.
+      let matched = await GameGuest.findOne({ nameKey: key });
+      if (!matched) {
+        // Fallback for any legacy document created before `nameKey` was backfilled.
+        const legacy = await GameGuest.find({ nameKey: { $exists: false } }).select('name');
+        const hit = legacy.find((g) => nameKey(g.name) === key);
+        if (hit) {
+          hit.nameKey = key;
+          matched = hit;
+        }
+      }
+
+      let guest = null;
+      let resumed = false;
+      if (matched) {
+        guest = matched;
+        // Preserve canonical casing when another device resumes this guest; allow same guest to update casing.
+        if (existing && String(existing._id) === String(matched._id)) {
+          guest.name = name;
+        }
+        guest.nameKey = key;
+        guest.lastSeenAt = new Date();
+        await guest.save();
+        resumed = !existing || String(existing._id) !== String(matched._id);
+      } else {
+        if (!existing) {
+          const ip = req.ip || 'x';
+          const now = Date.now();
+          if (signups.size > 500) {
+            for (const [k, ts] of signups) {
+              const fresh = ts.filter((t) => now - t < SIGNUP_WINDOW_MS);
+              if (fresh.length) signups.set(k, fresh);
+              else signups.delete(k);
+            }
+          }
+          const hits = (signups.get(ip) || []).filter((t) => now - t < SIGNUP_WINDOW_MS);
+          if (hits.length >= SIGNUP_LIMIT) return res.status(429).json({ message: 'Thử lại sau ít phút nhé' });
+          hits.push(now);
+          signups.set(ip, hits);
+        }
+
+        guest = existing || new GameGuest();
+        guest.name = name;
+        guest.nameKey = key;
+        guest.lastSeenAt = new Date();
+        try {
+          await guest.save();
+        } catch (saveErr) {
+          if (saveErr.code === 11000) {
+            // Concurrent sign-up with the exact same nameKey: reuse the winner cleanly.
+            const winner = await GameGuest.findOne({ nameKey: key });
+            if (!winner) throw saveErr;
+            guest = winner;
+            resumed = true;
+          } else {
+            throw saveErr;
+          }
+        }
+      }
+
       await GameProfile.ensure(guest._id, 'GameGuest');
-      res.json({ success: true, token: signGuestToken(guest), guest: { id: String(guest._id), name: guest.name } });
+      res.json({ success: true, resumed, token: signGuestToken(guest), guest: { id: String(guest._id), name: guest.name } });
     } catch (error) {
       console.error('Guest error:', error);
       res.status(500).json({ message: 'Lỗi server' });

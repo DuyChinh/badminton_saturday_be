@@ -1,12 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const gameController = require('../controllers/gameController');
+const GameGuest = require('../models/GameGuest');
 const { verifyGuestToken, verifyMemberToken } = require('../game/identity');
 
 // Who is playing: a club member (normal login token) or a guest (X-Game-Guest header).
 // Admin tokens are ignored, so an admin can still play as a guest. Failures answer 403, not 401,
 // because the site logs the user out on any 401.
-const player = (req, res, next) => {
+const player = async (req, res, next) => {
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ')) {
     try {
@@ -19,7 +20,12 @@ const player = (req, res, next) => {
   const g = req.headers['x-game-guest'];
   if (g) {
     try {
-      req.player = { id: verifyGuestToken(String(g)), kind: 'GameGuest' };
+      const id = verifyGuestToken(String(g));
+      const exists = await GameGuest.exists({ _id: id });
+      if (!exists) {
+        return res.status(403).json({ code: 'GUEST_INVALID', message: 'Hồ sơ khách không còn tồn tại, hãy đặt tên lại' });
+      }
+      req.player = { id, kind: 'GameGuest' };
       return next();
     } catch {
       return res.status(403).json({ code: 'GUEST_INVALID', message: 'Hồ sơ khách không hợp lệ, hãy đặt tên lại' });
@@ -29,7 +35,7 @@ const player = (req, res, next) => {
 };
 
 // Same, but never refuses: anyone (or an admin token) passes, with req.player only if known.
-const maybePlayer = (req, res, next) => {
+const maybePlayer = async (req, res, next) => {
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ')) {
     try {
@@ -42,7 +48,10 @@ const maybePlayer = (req, res, next) => {
   const g = req.headers['x-game-guest'];
   if (g) {
     try {
-      req.player = { id: verifyGuestToken(String(g)), kind: 'GameGuest' };
+      const id = verifyGuestToken(String(g));
+      if (await GameGuest.exists({ _id: id })) {
+        req.player = { id, kind: 'GameGuest' };
+      }
     } catch {
       /* ignore */
     }
