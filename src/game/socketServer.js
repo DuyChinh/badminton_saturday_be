@@ -15,7 +15,7 @@ const shop = require('./shopCatalog');
 
 const EMOTES = ['🔥', '👏', '😂', '😱', '💪', '🙏', '😤', '🏸'];
 const MAX_SPEED = 56; // perfect jump smash is ~53.5 m/s
-const MAX_FAST_LOW = 33; // a fast downward shot needs a high contact point
+const MAX_FAST_LOW = 39; // allows geared net kills & drives (~37.5 m/s) while blocking 55 m/s floor-smash exploits
 const MAX_REACH_SLACK = 3.0; // racket reach + lunge + movement during the position-update lag
 const DC_GRACE_MS = 20000;
 const SERVE_TIMEOUT_MS = 12000;
@@ -659,7 +659,8 @@ class Match {
     this.dcTimers[i] = null;
     if (this.phase === 'over') return;
     this.emit(i, 'match:start', { ...this.stateFor(i), resumed: true });
-    this.emitOthers(i, 'match:opponent-online', { slot: i });
+    const stillOffline = this.dcTimers.some(Boolean);
+    this.emitOthers(i, 'match:opponent-online', { slot: i, stillOffline });
     // Restart the rally cleanly for everyone.
     if (this.phase === 'rally' || this.phase === 'serve') {
       this.clear('land');
