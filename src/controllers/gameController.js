@@ -315,9 +315,14 @@ const gameController = {
         errors: toInt(s.errors, 0, 999),
       };
       const longestRally = toInt(req.body.longestRally, 0, 999);
-      // The bot's display name for match history (a joke name, or a club member's name + " bot").
-      const rawName = typeof req.body.botName === 'string' ? req.body.botName.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : '';
-      const botName = rawName || `Bot cấp ${level}`;
+      const matchType = req.body.matchType === 'doubles' ? 'doubles' : 'singles';
+      const cleanBot = (v, fb) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : '') || fb;
+      const botName = cleanBot(req.body.botName, `Bot cấp ${level}`);
+      const partnerName = cleanBot(req.body.partnerName, `Đồng đội bot`);
+      const partnerLevel = toInt(req.body.partnerLevel ?? level, 1, BOT_POINTS.length);
+      const oppNames = Array.isArray(req.body.opponentNames)
+        ? req.body.opponentNames.slice(0, 2).map((n, i) => cleanBot(n, `Bot cấp ${level} #${i + 1}`))
+        : [botName, `Bot cấp ${level} #2`];
 
       const prof = await ensureProfile(req.player);
       let gained = 0;
@@ -361,13 +366,23 @@ const gameController = {
       prof.lastPlayedAt = new Date();
       await prof.save();
 
+      const matchPlayers = matchType === 'doubles'
+        ? [
+            { member: req.player.id, guest: req.player.kind === 'GameGuest', team: 0, smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
+            { bot: level, team: 1, name: oppNames[0] || botName },
+            { bot: partnerLevel, team: 0, name: partnerName },
+            { bot: level, team: 1, name: oppNames[1] || `Bot cấp ${level} #2` },
+          ]
+        : [
+            { member: req.player.id, guest: req.player.kind === 'GameGuest', team: 0, smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
+            { bot: level, team: 1, name: botName },
+          ];
+
       await GameMatch.create({
         mode: 'bot',
+        matchType,
         format: ['quick', 'standard', 'bo3'].includes(req.body.format) ? req.body.format : 'quick',
-        players: [
-          { member: req.player.id, guest: req.player.kind === 'GameGuest', smashes: stats.smashes, maxSmash: stats.maxSmash, winners: stats.winners, faults: stats.errors },
-          { bot: level, name: botName },
-        ],
+        players: matchPlayers,
         games,
         winner: won ? 0 : 1,
         longestRally,

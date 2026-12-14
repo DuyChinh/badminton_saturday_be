@@ -4,6 +4,7 @@ const SideSchema = new mongoose.Schema(
   {
     member: { type: mongoose.Schema.Types.ObjectId },
     guest: { type: Boolean, default: false },
+    team: { type: Number, default: null },
     name: String,
     avatarUrl: String,
     bot: { type: Number, default: null },
@@ -20,6 +21,7 @@ const SideSchema = new mongoose.Schema(
 const GameMatchSchema = new mongoose.Schema(
   {
     mode: { type: String, enum: ['pvp', 'bot'], required: true },
+    matchType: { type: String, enum: ['singles', 'doubles'], default: 'singles' },
     format: { type: String, default: 'quick' },
     players: { type: [SideSchema], default: [] },
     games: { type: [[Number]], default: [] },

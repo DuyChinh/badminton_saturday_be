@@ -68,31 +68,47 @@ function simulateFlight(x, y, z, vx, vy, vz, maxTicks = MAX_FLIGHT_TICKS) {
   return { ticks: t, x: s.x, z: s.z, net: s.net, apex, xs, ys, zs, nets };
 }
 
-// +z is on the right of player 0 (facing +x); player 1 faces -x so their right is -z.
-const rightSign = (i) => (i === 0 ? 1 : -1);
+// +z is on the right of team 0 (slots 0, 2 facing +x); team 1 (slots 1, 3) faces -x so their right is -z.
+const teamOf = (i) => i & 1;
+const partnerOf = (i, matchType = 'singles') => (matchType === 'doubles' ? i ^ 2 : -1);
+const rightSign = (i) => ((i & 1) === 0 ? 1 : -1);
 
-// Singles service courts: even score serves from the right court, odd from the left, and the
-// serve must land in the diagonally opposite court. Returns the z sign of both courts.
-function serviceCourts(server, serverPoints) {
+// Service courts: even score serves from the right court, odd from the left, and the
+// serve must land in the diagonally opposite court. Returns the z sign of both courts
+// plus the exact long-service & sideline bounds for singles vs doubles.
+function serviceCourts(server, serverPoints, matchType = 'singles') {
+  const isDoubles = matchType === 'doubles';
   const standSign = rightSign(server) * (serverPoints % 2 === 0 ? 1 : -1);
-  return { standSign, targetSign: -standSign };
+  return {
+    standSign,
+    targetSign: -standSign,
+    longLine: isDoubles ? DOUBLES_LONG_SERVICE : HALF,
+    sideZ: isDoubles ? DOUBLES_Z : SINGLES_Z,
+    matchType: isDoubles ? 'doubles' : 'singles',
+  };
 }
 
-// Who wins the rally once the shuttle lands. hitter: 0 = near/left player, 1 = far/right.
+// Who wins the rally once the shuttle lands. hitter: slot or team index (team 0 = near/left, team 1 = far/right).
 // serveTarget: the z sign of the service court the serve must land in, or null in a rally.
+// matchType: 'singles' | 'doubles' (doubles uses wide sidelines DOUBLES_Z and shorter serve back line DOUBLES_LONG_SERVICE).
 // margin < 0 means inside the court by that much, > 0 means out by that much.
-function judgeLanding(landX, landZ, net, hitter, serveTarget = null) {
-  const hitterSign = hitter === 0 ? -1 : 1;
-  const fault = (reason, margin, line) => ({ winner: 1 - hitter, reason, margin, line });
+function judgeLanding(landX, landZ, net, hitter, serveTarget = null, matchType = 'singles') {
+  const hitterTeam = teamOf(hitter);
+  const hitterSign = hitterTeam === 0 ? -1 : 1;
+  const fault = (reason, margin, line) => ({ winner: 1 - hitterTeam, reason, margin, line });
   if (net || landX === 0 || Math.sign(landX) === hitterSign) return fault('net', null, null);
   const d = Math.abs(landX);
   const az = Math.abs(landZ);
   const T = LINE_TOLERANCE;
   const isServe = serveTarget != null;
+  const isDoubles = matchType === 'doubles';
+  const sideLimit = isDoubles ? DOUBLES_Z : SINGLES_Z;
+  const backLimit = isServe && isDoubles ? DOUBLES_LONG_SERVICE : HALF;
+  const backLine = isServe && isDoubles ? 'longServe' : 'back';
   const zIn = isServe ? landZ * serveTarget : null; // distance into the correct service court
   const outs = [];
-  if (d > HALF + T) outs.push(['out', d - HALF, 'back']);
-  if (az > SINGLES_Z + T) outs.push(['out', az - SINGLES_Z, 'side']);
+  if (d > backLimit + T) outs.push(['out', d - backLimit, backLine]);
+  if (az > sideLimit + T) outs.push(['out', az - sideLimit, 'side']);
   if (isServe && d < SHORT_SERVICE - T) outs.push(['short', SHORT_SERVICE - d, 'short']);
   if (isServe && zIn < -T) outs.push(['wrongCourt', -zIn, 'centre']);
   if (outs.length) {
@@ -100,12 +116,12 @@ function judgeLanding(landX, landZ, net, hitter, serveTarget = null) {
     return fault(outs[0][0], outs[0][1], outs[0][2]);
   }
   const dists = [
-    [HALF - d, 'back'],
-    [SINGLES_Z - az, 'side'],
+    [backLimit - d, backLine],
+    [sideLimit - az, 'side'],
   ];
   if (isServe) dists.push([d - SHORT_SERVICE, 'short'], [zIn, 'centre']);
   dists.sort((a, b) => a[0] - b[0]);
-  return { winner: hitter, reason: 'in', margin: -dists[0][0], line: dists[0][1] };
+  return { winner: hitterTeam, reason: 'in', margin: -dists[0][0], line: dists[0][1] };
 }
 
 // ---------------------------------------------------------------- scoring
@@ -116,47 +132,80 @@ const FORMATS = {
   bo3: { id: 'bo3', points: 11, cap: 15, gamesToWin: 2, label: 'Thắng 2/3 ván · 11 điểm' },
 };
 
-function createScore(formatId = 'quick', firstServer = 0) {
+function syncServeSlots(sc) {
+  const srvTeam = teamOf(sc.server);
+  if (sc.matchType !== 'doubles') {
+    sc.serverSlot = srvTeam;
+    sc.receiverSlot = 1 - srvTeam;
+    return;
+  }
+  const wantBox = sc.points[srvTeam] % 2 === 0 ? 1 : -1;
+  const sA = srvTeam;
+  const sB = srvTeam + 2;
+  sc.serverSlot = sc.courtSide[sA] === wantBox ? sA : sB;
+  const rTeam = 1 - srvTeam;
+  const rA = rTeam;
+  const rB = rTeam + 2;
+  sc.receiverSlot = sc.courtSide[rA] === wantBox ? rA : rB;
+}
+
+function createScore(formatId = 'quick', firstServer = 0, matchType = 'singles') {
   const format = FORMATS[formatId] || FORMATS.quick;
-  return {
+  const srvTeam = teamOf(firstServer);
+  const sc = {
     format,
+    matchType: matchType === 'doubles' ? 'doubles' : 'singles',
     points: [0, 0],
     games: [0, 0],
     history: [],
-    server: firstServer,
+    server: srvTeam,
+    courtSide: [1, 1, -1, -1],
+    serverSlot: srvTeam,
+    receiverSlot: 1 - srvTeam,
     over: false,
     winner: null,
     intervalTaken: false,
     streak: { who: null, n: 0 },
   };
+  syncServeSlots(sc);
+  return sc;
 }
 
 // Rally-point scoring: the rally winner scores and serves next.
+// BWF doubles rotation: only the serving side swaps left/right courts when retaining serve.
 function addPoint(sc, w) {
+  const winTeam = teamOf(w);
+  const prevServerTeam = teamOf(sc.server);
   const f = sc.format;
-  sc.points[w]++;
-  sc.server = w;
-  if (sc.streak.who === w) sc.streak.n++;
-  else sc.streak = { who: w, n: 1 };
-  const a = sc.points[w];
-  const b = sc.points[1 - w];
+  sc.points[winTeam]++;
+  sc.server = winTeam;
+  if (sc.matchType === 'doubles' && winTeam === prevServerTeam) {
+    sc.courtSide[winTeam] *= -1;
+    sc.courtSide[winTeam + 2] *= -1;
+  }
+  if (sc.streak.who === winTeam) sc.streak.n++;
+  else sc.streak = { who: winTeam, n: 1 };
+  const a = sc.points[winTeam];
+  const b = sc.points[1 - winTeam];
   const res = { gameWon: false, matchWon: false, interval: false };
   if ((a >= f.points && a - b >= 2) || a >= f.cap) {
     res.gameWon = true;
-    sc.games[w]++;
+    sc.games[winTeam]++;
     sc.history.push([sc.points[0], sc.points[1]]);
-    if (sc.games[w] >= f.gamesToWin) {
+    if (sc.games[winTeam] >= f.gamesToWin) {
       sc.over = true;
-      sc.winner = w;
+      sc.winner = winTeam;
       res.matchWon = true;
     } else {
       sc.points = [0, 0];
       sc.intervalTaken = false;
+      if (sc.matchType === 'doubles') sc.courtSide = [1, 1, -1, -1];
     }
   } else if (!sc.intervalTaken && a === Math.ceil(f.points / 2)) {
     sc.intervalTaken = true;
     res.interval = true;
   }
+  syncServeSlots(sc);
   return res;
 }
 
@@ -177,15 +226,19 @@ module.exports = {
   NET_H,
   HALF,
   SHORT_SERVICE,
+  DOUBLES_LONG_SERVICE,
   SINGLES_Z,
   DOUBLES_Z,
   MAX_FLIGHT_TICKS,
   stepShuttle,
   simulateFlight,
+  teamOf,
+  partnerOf,
   rightSign,
   serviceCourts,
   judgeLanding,
   FORMATS,
+  syncServeSlots,
   createScore,
   addPoint,
   pointStatus,
